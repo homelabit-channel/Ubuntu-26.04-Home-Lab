@@ -1,0 +1,195 @@
+Ubuntu 26.04 Home Lab - Episode 20: The family tree
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== BOTH SERVERS: names (the certificate has these names) ===
+echo '192.168.10.160 ubu01.homelabit.local' | sudo tee -a /etc/hosts
+echo '192.168.10.161 ubu02.homelabit.local' | sudo tee -a /etc/hosts
+
+=== STEP 1  PLANT (UBU01) ===
+sudo apt install slapd ldap-utils
+sudo dpkg-reconfigure slapd
+  Omit configuration: No     DNS domain name: homelabit.local     Organization: Home Lab
+  Administrator password: your own     Remove when purged: No     Move old database: Yes
+sudo slapcat | head
+
+cat > base.ldif <<'EOF'
+dn: ou=people,dc=homelabit,dc=local
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=groups,dc=homelabit,dc=local
+objectClass: organizationalUnit
+ou: groups
+EOF
+BASE=dc=homelabit,dc=local
+ADMIN=cn=admin,$BASE
+CARLA=uid=carla,ou=people,$BASE
+ldapadd -x -W -D $ADMIN -f base.ldif
+
+=== STEP 2  PEOPLE ===
+cat > carla.ldif <<'EOF'
+dn: uid=carla,ou=people,dc=homelabit,dc=local
+objectClass: inetOrgPerson
+objectClass: posixAccount
+objectClass: shadowAccount
+uid: carla
+cn: Carla
+sn: Example
+uidNumber: 10001
+gidNumber: 10001
+homeDirectory: /home/carla
+loginShell: /bin/bash
+
+dn: cn=carla,ou=groups,dc=homelabit,dc=local
+objectClass: posixGroup
+cn: carla
+gidNumber: 10001
+EOF
+ldapadd -x -W -D $ADMIN -f carla.ldif
+ldappasswd -x -W -S -D $ADMIN $CARLA
+ldapsearch -x -b $BASE "(uid=carla)"
+Delete (only later):
+ldapdelete -x -W -D $ADMIN $CARLA
+
+=== STEP 3  LOGIN ===
+UBU01: the certificate from Episode 10
+sudo mkdir -p /etc/ldap/sasl2
+sudo cp ~/ca/ca.crt ~/ca/ubu01.crt ~/ca/ubu01.key /etc/ldap/sasl2/
+sudo chown openldap:openldap /etc/ldap/sasl2/*
+sudo chmod 600 /etc/ldap/sasl2/ubu01.key
+sudo cp ~/ca/ca.crt /usr/local/share/ca-certificates/homelab.crt && sudo update-ca-certificates
+
+cat > tls.ldif <<'EOF'
+dn: cn=config
+changetype: modify
+add: olcTLSCACertificateFile
+olcTLSCACertificateFile: /etc/ldap/sasl2/ca.crt
+-
+add: olcTLSCertificateFile
+olcTLSCertificateFile: /etc/ldap/sasl2/ubu01.crt
+-
+add: olcTLSCertificateKeyFile
+olcTLSCertificateKeyFile: /etc/ldap/sasl2/ubu01.key
+EOF
+sudo ldapmodify -Y EXTERNAL -H ldapi:/// -f tls.ldif
+sudo systemctl restart slapd
+sudo ufw allow from 192.168.10.0/24 to any port 389
+ldapwhoami -x -ZZ -H ldap://ubu01.homelabit.local
+
+UBU02: trust our office (copy ca.crt from UBU01 first)
+sudo cp ca.crt /usr/local/share/ca-certificates/homelab.crt && sudo update-ca-certificates
+sudo apt install libnss-ldapd libpam-ldapd ldap-utils
+  URI: ldap://ubu01.homelabit.local/     Search base: dc=homelabit,dc=local
+  Name services: passwd, group, shadow
+sudo tee -a /etc/nslcd.conf > /dev/null <<'EOF'
+ssl start_tls
+tls_reqcert demand
+tls_cacertfile /etc/ssl/certs/ca-certificates.crt
+EOF
+Is there already a tls_ or ssl line in /etc/nslcd.conf? Keep only one of each.
+
+Ubuntu 26.04, AppArmor: add this line to /etc/apparmor.d/unix-chkpwd, before the last }
+  /att/unix-chkpwd/run/nslcd/socket rw,
+sudo apparmor_parser -r /etc/apparmor.d/unix-chkpwd
+
+sudo pam-auth-update --enable mkhomedir
+sudo systemctl restart nslcd
+getent passwd carla
+su - carla
+grep carla /etc/passwd        (nothing: she lives only in the tree)
+
+=== STEP 4  TWIN ===
+UBU01, the provider. First the user "reader":
+slappasswd                    (copy the line {SSHA}...)
+cat > reader.ldif <<'EOF'
+dn: cn=reader,dc=homelabit,dc=local
+objectClass: organizationalRole
+objectClass: simpleSecurityObject
+cn: reader
+userPassword: {SSHA}PUT-YOUR-LINE-HERE
+EOF
+ldapadd -x -W -D $ADMIN -f reader.ldif
+
+cat > provider.ldif <<'EOF'
+dn: cn=module,cn=config
+changetype: add
+objectClass: olcModuleList
+cn: module
+olcModulePath: /usr/lib/ldap
+olcModuleLoad: syncprov
+
+dn: olcOverlay=syncprov,olcDatabase={1}mdb,cn=config
+changetype: add
+objectClass: olcOverlayConfig
+objectClass: olcSyncProvConfig
+olcOverlay: syncprov
+olcSpCheckpoint: 100 10
+
+dn: olcDatabase={1}mdb,cn=config
+changetype: modify
+replace: olcAccess
+olcAccess: {0}to attrs=userPassword by self write by dn.exact="cn=reader,dc=homelabit,dc=local" read by anonymous auth by * none
+olcAccess: {1}to attrs=shadowLastChange by self write by * read
+olcAccess: {2}to * by * read
+-
+add: olcLimits
+olcLimits: dn.exact="cn=reader,dc=homelabit,dc=local" size=unlimited time=unlimited
+EOF
+sudo ldapmodify -Y EXTERNAL -H ldapi:/// -f provider.ldif
+
+UBU02 needs its own certificate. On UBU01, in ~/ca (like Episode 10):
+cd ~/ca
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ubu02.key -out ubu02.csr -subj "/CN=ubu02.homelabit.local"
+printf 'subjectAltName=DNS:ubu02.homelabit.local,DNS:ubu02,IP:192.168.10.161\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > ubu02.ext
+openssl x509 -req -in ubu02.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -out ubu02.crt -extfile ubu02.ext
+Copy ca.crt, ubu02.crt and ubu02.key to UBU02.
+
+UBU02, the consumer. Install slapd with the SAME answers as in step 1, but do NOT add base.ldif or carla.ldif.
+Do the certificate part of step 3 with ubu02.crt and ubu02.key, and open port 389. Then:
+cat > consumer.ldif <<'EOF'
+dn: olcDatabase={1}mdb,cn=config
+changetype: modify
+add: olcSyncrepl
+olcSyncrepl: rid=001
+  provider=ldap://ubu01.homelabit.local
+  bindmethod=simple
+  binddn="cn=reader,dc=homelabit,dc=local"
+  credentials=PASSWORD-OF-READER
+  searchbase="dc=homelabit,dc=local"
+  schemachecking=on
+  type=refreshAndPersist
+  retry="30 5 300 +"
+  starttls=critical
+  tls_cacert=/etc/ssl/certs/ca-certificates.crt
+  tls_reqcert=demand
+-
+add: olcUpdateRef
+olcUpdateRef: ldap://ubu01.homelabit.local
+EOF
+sudo ldapmodify -Y EXTERNAL -H ldapi:/// -f consumer.ldif
+ldapsearch -x -H ldap://ubu02.homelabit.local -ZZ -b dc=homelabit,dc=local "(uid=carla)"
+rm consumer.ldif
+
+Client: both servers in /etc/nslcd.conf (replace the old uri line)
+uri ldap://ubu01.homelabit.local/
+uri ldap://ubu02.homelabit.local/
+sudo systemctl restart nslcd
+sudo systemctl stop slapd        (UBU01)
+getent passwd carla              (UBU02)
+sudo systemctl start slapd       (UBU01)
+
+Backup, every night:
+sudo slapcat -n 0 -l /root/ldap-config.ldif
+sudo slapcat -n 1 -l /root/ldap-data.ldif
+
+Two bosses (multi-master), only the idea:
+  each server gets its own number:       cn=config: olcServerID: 101  (and 102)
+  each server is provider AND consumer of the other one (syncprov + olcSyncrepl)
+  plus on both, in olcDatabase={1}mdb:    olcMultiProvider: TRUE
+  no olcUpdateRef
+
+Web page, LDAP Account Manager:
+sudo apt install ldap-account-manager
+Browser: http://192.168.10.160/lam/   (change the default password "lam" at once)

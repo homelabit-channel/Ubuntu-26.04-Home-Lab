@@ -1,0 +1,127 @@
+Ubuntu 26.04 Home Lab - Episode 19: One company card
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== FIRST: THE CLONE UBU03 (before UBU02 joins the domain) ===
+Proxmox: clean snapshot of UBU02 (without the DNS server from Episode 15) > Full clone > name UBU03.
+Start ONLY the clone and open its console:
+sudo hostnamectl hostname ubu03
+sudo sed -i 's/ubu02/ubu03/g' /etc/hosts
+sudo sed -i 's/192.168.10.161/192.168.10.162/' /etc/netplan/99-home.yaml
+sudo rm /etc/ssh/ssh_host_*
+sudo ssh-keygen -A
+sudo truncate -s 0 /etc/machine-id
+sudo reboot
+Make a snapshot "clean" of UBU03. We need it again in Episode 22.
+
+=== STEP 1  FIND (UBU02) ===
+/etc/netplan/99-home.yaml, only these two lines:
+  search: [homelabit.local]
+  addresses: [192.168.10.10]
+Proxmox console:  sudo netplan try
+resolvectl status
+chronyc tracking
+sudo apt install realmd sssd sssd-tools adcli libnss-sss libpam-sss samba-common-bin packagekit
+realm discover homelabit.local
+
+=== STEP 2  JOIN ===
+sudo realm join -U Administrator --membership-software=samba homelabit.local
+sudo pam-auth-update --enable mkhomedir
+id anna@homelabit.local
+su - anna@homelabit.local
+
+=== STEP 3  RIGHTS ===
+DC01: make the group linux-admins and add Anna.
+UBU02:
+sudo realm deny --all
+sudo realm permit -g linux-admins@homelabit.local
+realm list
+sudo visudo -f /etc/sudoers.d/ad
+%linux-admins@homelabit.local ALL=(ALL:ALL) ALL
+
+Forget old answers after a change on DC01:
+sudo sss_cache -E
+
+SSH with a password, only for this group (your decision):
+/etc/ssh/sshd_config.d/40-ad.conf
+Match Group linux-admins@homelabit.local
+  PasswordAuthentication yes
+sudo sshd -t && sudo systemctl restart ssh
+
+Short names without @homelabit.local: /etc/sssd/sssd.conf
+  use_fully_qualified_names = False
+sudo systemctl restart sssd
+
+Leave the domain:
+sudo realm leave homelabit.local
+
+--- The other way: Winbind (never together with SSSD) ---
+sudo apt install samba winbind libpam-winbind libnss-winbind krb5-config
+/etc/samba/smb.conf, section [global]:
+  realm = HOMELABIT.LOCAL
+  workgroup = HOMELABIT
+  security = ads
+  kerberos method = secrets and keytab
+  template shell = /bin/bash
+  winbind separator = +
+  idmap config * : backend = autorid
+  idmap config * : range = 1000000-19999999
+  idmap config * : rangesize = 1000000
+/etc/nsswitch.conf:  add  winbind  at the end of the lines passwd and group
+sudo net ads join -U Administrator
+sudo systemctl restart winbind
+wbinfo -u
+
+=== STEP 4  BOSS (UBU03, 192.168.10.162) ===
+/etc/hosts: delete the line with 127.0.1.1 and add
+192.168.10.162 ubu03.smb.homelabit.local ubu03
+
+sudo apt install samba-ad-dc smbclient
+sudo mv /etc/samba/smb.conf /etc/samba/smb.conf.old
+sudo samba-tool domain provision --realm=SMB.HOMELABIT.LOCAL --domain=SMB --server-role=dc --dns-backend=SAMBA_INTERNAL --option="ad dc functional level = 2016" --option="dns forwarder = 192.168.10.1"
+It shows a random password for Administrator. Set your own:
+sudo samba-tool user setpassword Administrator
+
+grep -E "forwarder|functional" /etc/samba/smb.conf
+Both lines must be in [global]:
+  dns forwarder = 192.168.10.1
+  ad dc functional level = 2016
+
+sudo cp /var/lib/samba/private/krb5.conf /etc/krb5.conf
+sudo systemctl disable --now smbd nmbd winbind systemd-resolved
+sudo systemctl mask smbd nmbd winbind
+sudo unlink /etc/resolv.conf
+printf 'nameserver 127.0.0.1\nsearch smb.homelabit.local\n' | sudo tee /etc/resolv.conf
+sudo systemctl unmask samba-ad-dc
+sudo systemctl enable --now samba-ad-dc
+
+NET=192.168.10.0/24
+sudo ufw allow from $NET to any port 53,88,135,139,389,445,464,636,3268,3269,49152:65535 proto tcp
+sudo ufw allow from $NET to any port 53,88,123,137,138,389,464 proto udp
+
+Test:
+sudo samba-tool domain info 192.168.10.162
+host -t SRV _ldap._tcp.smb.homelabit.local 127.0.0.1
+kinit Administrator       (sudo apt install krb5-user)
+
+Newer functions:
+sudo samba-tool domain functionalprep --function-level=2016
+sudo samba-tool domain level raise --domain-level=2016 --forest-level=2016
+sudo samba-tool domain level show
+
+People and groups:
+sudo samba-tool user create carla
+sudo samba-tool group add office
+sudo samba-tool group addmembers office carla
+sudo samba-tool group listmembers office
+sudo samba-tool user list
+sudo samba-tool user disable carla
+sudo samba-tool user enable carla
+sudo samba-tool user setpassword carla
+sudo samba-tool ou add 'OU=Office'
+
+Windows 11 Pro:
+  DNS server: 192.168.10.162
+  Settings > System > About > Domain or workgroup > Change > Domain: smb.homelabit.local
+  Name: Administrator, then restart and log in as SMB\carla

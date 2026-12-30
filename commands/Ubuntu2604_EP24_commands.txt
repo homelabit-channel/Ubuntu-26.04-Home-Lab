@@ -1,0 +1,151 @@
+Ubuntu 26.04 Home Lab - Episode 24: The octopus
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+Three servers: clean snapshots, 4 to 6 GB memory, one new empty 20 GB disk each.
+First on all three:  sudo apt update && sudo apt full-upgrade && sudo reboot
+
+=== FIRST: NAMES AND THE ROOT KEY (only for this lab) ===
+All three servers, /etc/hosts: delete the line with 127.0.1.1 and add
+192.168.10.160 ubu01
+192.168.10.161 ubu02
+192.168.10.162 ubu03
+
+UBU01:
+sudo -i
+ssh-keygen -t ed25519 -N "" -f /root/.ssh/id_ed25519
+cat /root/.ssh/id_ed25519.pub
+All three servers (put the line from above between the quotes):
+echo 'PermitRootLogin prohibit-password' | sudo tee /etc/ssh/sshd_config.d/05-lab-root.conf
+sudo mkdir -p -m 700 /root/.ssh
+echo 'ssh-ed25519 AAAA... root@ubu01' | sudo tee -a /root/.ssh/authorized_keys
+sudo sshd -t && sudo systemctl restart ssh
+Test on UBU01, as root:
+for N in ubu01 ubu02 ubu03; do ssh $N hostname; done
+At the end of Season 3, delete 05-lab-root.conf and the key again.
+
+=== STEP 1  BRAIN (UBU01, as root: sudo -i) ===
+for N in ubu01 ubu02 ubu03; do
+  ssh $N "apt -y install ceph; ufw allow from 192.168.10.0/24 to any port 3300,6789,6800:7568 proto tcp"
+done
+
+Save this as  brain.sh , read it, then:  bash brain.sh
+cat > brain.sh <<'EOF'
+#!/bin/bash
+set -e
+NODE=ubu01
+IP=192.168.10.160
+NET=192.168.10.0/24
+FSID=$(uuidgen)                       # the unique number of the cluster
+
+# the settings file
+cat > /etc/ceph/ceph.conf <<CONF
+[global]
+fsid = $FSID
+public network = $NET
+mon host = $IP
+mon initial members = $NODE
+osd pool default size = 3
+osd pool default min size = 2
+CONF
+
+# three keys: for the brain, for the admin, for new disks
+ceph-authtool --create-keyring /etc/ceph/ceph.mon.keyring --gen-key -n mon. --cap mon 'allow *'
+ceph-authtool --create-keyring /etc/ceph/ceph.client.admin.keyring --gen-key -n client.admin \
+  --cap mon 'allow *' --cap osd 'allow *' --cap mds 'allow *' --cap mgr 'allow *'
+mkdir -p /var/lib/ceph/bootstrap-osd
+ceph-authtool --create-keyring /var/lib/ceph/bootstrap-osd/ceph.keyring --gen-key -n client.bootstrap-osd \
+  --cap mon 'profile bootstrap-osd' --cap mgr 'allow r'
+
+# put all keys together
+ceph-authtool /etc/ceph/ceph.mon.keyring --import-keyring /etc/ceph/ceph.client.admin.keyring
+ceph-authtool /etc/ceph/ceph.mon.keyring --import-keyring /var/lib/ceph/bootstrap-osd/ceph.keyring
+
+# the first map: who is in the cluster?
+monmaptool --create --add $NODE $IP --fsid $FSID /etc/ceph/monmap
+
+# create and start the brain
+mkdir -p /var/lib/ceph/mon/ceph-$NODE
+chown -R ceph:ceph /etc/ceph /var/lib/ceph/mon /var/lib/ceph/bootstrap-osd
+sudo -u ceph ceph-mon --mkfs -i $NODE --monmap /etc/ceph/monmap --keyring /etc/ceph/ceph.mon.keyring
+systemctl enable --now ceph-mon@$NODE
+sleep 5
+ceph mon enable-msgr2
+ceph config set mon auth_allow_insecure_global_id_reclaim false
+
+# create and start the office
+mkdir -p /var/lib/ceph/mgr/ceph-$NODE
+ceph auth get-or-create mgr.$NODE mon 'allow profile mgr' osd 'allow *' mds 'allow *' \
+  > /var/lib/ceph/mgr/ceph-$NODE/keyring
+chown -R ceph:ceph /var/lib/ceph/mgr/ceph-$NODE
+systemctl enable --now ceph-mgr@$NODE
+sleep 5
+ceph -s
+EOF
+bash brain.sh
+
+=== STEP 2  DISKS (UBU01, as root) ===
+WARNING: the disk is erased. Look at the letter on every server first:
+for N in ubu01 ubu02 ubu03; do echo "== $N"; ssh $N lsblk; done
+Is it the same letter on all three? Then change sdX here. If not, do it one by one.
+DISK=/dev/sdX
+for N in ubu01 ubu02 ubu03; do
+  if [ $N != ubu01 ]; then
+    scp /etc/ceph/ceph.conf /etc/ceph/ceph.client.admin.keyring $N:/etc/ceph/
+    scp /var/lib/ceph/bootstrap-osd/ceph.keyring $N:/var/lib/ceph/bootstrap-osd/
+  fi
+  ssh $N "chown ceph:ceph /etc/ceph/ceph.* /var/lib/ceph/bootstrap-osd/*; ceph-volume lvm create --data $DISK"
+done
+ceph -s
+ceph osd tree
+ceph df
+
+Old data on the disk (check the letter two times, everything is erased):
+ceph-volume lvm zap --destroy /dev/sdX
+
+Little memory in the lab? Each arm takes less:
+ceph config set osd osd_memory_target 1G
+
+=== STEP 3  BLOCK ===
+ceph osd pool create rbd
+rbd pool init rbd
+rbd create --size 10G disk01
+rbd ls -l
+On the client. For our small lab this can be UBU01. In real life, use another machine:
+rbd map disk01
+lsblk
+mkfs.ext4 /dev/rbd0
+mount /dev/rbd0 /mnt
+df -h /mnt
+Let it go, and delete it:
+umount /mnt
+rbd unmap /dev/rbd0
+rbd rm disk01
+
+=== STEP 4  FILES ===
+The librarian on UBU01:
+mkdir -p /var/lib/ceph/mds/ceph-ubu01
+ceph auth get-or-create mds.ubu01 mon 'allow profile mds' osd 'allow rwx' mds 'allow *' mgr 'allow profile mds' > /var/lib/ceph/mds/ceph-ubu01/keyring
+chown -R ceph:ceph /var/lib/ceph/mds
+systemctl enable --now ceph-mds@ubu01
+ceph osd pool create cephfs_data
+ceph osd pool create cephfs_metadata
+ceph fs new cephfs cephfs_metadata cephfs_data
+ceph fs status
+
+Mount it (on UBU01, then the same on UBU02):
+ceph-authtool -p /etc/ceph/ceph.client.admin.keyring > /root/admin.key
+chmod 600 /root/admin.key
+mkdir -p /mnt/ceph
+mount -t ceph ubu01:/ /mnt/ceph -o name=admin,secretfile=/root/admin.key
+echo hello > /mnt/ceph/hello.txt
+
+A small key for a real client, only for this folder:
+ceph fs authorize cephfs client.anna / rw
+
+=== EVERY DAY ===
+ceph -s
+ceph health detail
+ceph df
+ceph osd tree
+ceph -w

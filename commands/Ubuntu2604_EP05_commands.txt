@@ -1,0 +1,92 @@
+Ubuntu 26.04 Home Lab - Episode 05: SSH magic
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== TRICK 1  GUEST ROOM (on UBU01) ===
+sudo groupadd guests
+sudo adduser --shell /usr/sbin/nologin ben
+sudo usermod -aG guests ben
+sudo mkdir -p /srv/sftp/ben/upload
+sudo chown root:root /srv/sftp /srv/sftp/ben
+sudo chmod 755 /srv/sftp /srv/sftp/ben
+sudo chown ben:ben /srv/sftp/ben/upload
+
+sudo tee /etc/ssh/sshd_config.d/20-guests.conf > /dev/null <<'EOF'
+Match Group guests
+  ChrootDirectory /srv/sftp/%u
+  ForceCommand internal-sftp
+  AllowTcpForwarding no
+  PasswordAuthentication yes
+EOF
+sudo sshd -t && sudo systemctl restart ssh
+
+Test:
+sftp ben@192.168.10.160
+ssh ben@192.168.10.160
+
+=== TRICK 2  SHORT NAMES AND AGENT (your own computer) ===
+File  ~/.ssh/config   (Windows: C:\Users\YOU\.ssh\config)
+
+Host ubu01
+  HostName 192.168.10.160
+  User labadmin
+Host ubu02
+  HostName 192.168.10.161
+  User labadmin
+
+Linux:
+eval $(ssh-agent)
+ssh-add
+ssh-add -l
+ssh-add -D
+
+Windows PowerShell as administrator, one time:
+Set-Service ssh-agent -StartupType Automatic
+Start-Service ssh-agent
+Then in a normal PowerShell:
+ssh-add
+
+A server folder on your Linux computer:
+sudo apt install sshfs
+mkdir -p ~/srv
+sshfs ubu01:/home/labadmin ~/srv
+fusermount -u ~/srv
+
+=== TRICK 3  TUNNEL ===
+On UBU01:
+python3 -m http.server 8000 --bind 127.0.0.1
+On your own computer:
+ssh -L 8080:127.0.0.1:8000 ubu01
+Browser:  http://localhost:8080
+
+=== TRICK 4  A SECOND SERVER ===
+4a. On UBU01, BEFORE you clone it (a key for the lab, without passphrase):
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519
+cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+sudo poweroff
+
+4b. Proxmox: UBU01 > More > Clone > Full clone, name UBU02.
+Start ONLY the clone and open its console:
+
+sudo hostnamectl hostname ubu02
+sudo sed -i 's/ubu01/ubu02/g' /etc/hosts
+sudo sed -i 's/192.168.10.160/192.168.10.161/' /etc/netplan/99-home.yaml
+sudo rm /etc/ssh/ssh_host_*
+sudo ssh-keygen -A
+rm ~/.ssh/id_ed25519 ~/.ssh/id_ed25519.pub
+sudo truncate -s 0 /etc/machine-id
+sudo reboot
+
+Then start UBU01 again.
+
+4c. On UBU01:
+sudo apt install pssh
+printf 'labadmin@192.168.10.160\nlabadmin@192.168.10.161\n' > servers.txt
+ssh labadmin@192.168.10.160 hostname
+ssh labadmin@192.168.10.161 hostname
+parallel-ssh -h servers.txt -i uptime
+parallel-ssh -h servers.txt -i "df -h /"
+
+"Host has changed" after the clone (your own computer):
+ssh-keygen -R 192.168.10.161

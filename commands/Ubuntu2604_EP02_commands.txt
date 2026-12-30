@@ -1,0 +1,108 @@
+Ubuntu 26.04 Home Lab - Episode 02: Make it yours
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot of UBU01.
+
+------------------------------------------------------------
+STEP 1  USER  (SSH window)
+------------------------------------------------------------
+sudo adduser anna
+id anna
+
+Test what Anna can do:
+su - anna
+sudo ls /root
+exit
+
+Only if Anna must manage the server:
+sudo usermod -aG sudo anna
+
+Remove the user and the home folder:
+sudo deluser --remove-home anna
+
+------------------------------------------------------------
+STEP 2  ADDRESS
+------------------------------------------------------------
+Find the name of your network card and your router:
+ip -br link
+ip route
+
+2a. SSH window. Paste the whole block. Change these three first:
+ens18 (your card), 192.168.10.160 (your address), 192.168.10.1 (your router)
+
+sudo tee /etc/netplan/99-home.yaml > /dev/null <<'EOF'
+network:
+  version: 2
+  ethernets:
+    ens18:
+      dhcp4: false
+      addresses:
+        - 192.168.10.160/24
+      routes:
+        - to: default
+          via: 192.168.10.1
+      nameservers:
+        search: [homelabit.local]
+        addresses: [192.168.10.1]
+EOF
+sudo chmod 600 /etc/netplan/99-home.yaml
+
+2b. PROXMOX CONSOLE, not SSH. Press Enter within 120 seconds to keep it:
+sudo netplan try
+
+2c. New SSH window:
+ssh labadmin@192.168.10.160
+ip -br addr
+ping -c 3 ubuntu.com
+
+Go back to the old address (Proxmox console):
+sudo mv /etc/netplan/99-home.yaml /etc/netplan/99-home.yaml.off
+sudo netplan apply
+
+------------------------------------------------------------
+STEP 3  NAME
+------------------------------------------------------------
+hostnamectl
+sudo hostnamectl set-hostname ubu01
+
+Full name: open the file and change the line that starts with 127.0.1.1
+sudo nano /etc/hosts
+127.0.1.1  ubu01.homelabit.local  ubu01
+
+hostname -f
+
+------------------------------------------------------------
+STEP 4  SERVICES
+------------------------------------------------------------
+systemctl status cron
+sudo systemctl stop cron
+sudo systemctl start cron
+sudo systemctl disable cron
+sudo systemctl enable cron
+systemctl --failed
+systemctl list-units --type=service --state=running
+
+Text login or desktop:
+systemctl get-default
+sudo systemctl set-default multi-user.target
+
+------------------------------------------------------------
+EXTRA  VIM SETTINGS (only for your user)
+------------------------------------------------------------
+sudo apt install vim
+nano ~/.vimrc
+
+set number
+set ignorecase
+set smartcase
+set hlsearch
+set incsearch
+set autoindent
+syntax on
+
+------------------------------------------------------------
+YOUR TURN
+------------------------------------------------------------
+sudo reboot
+sudo adduser yourname
+systemctl list-units --type=service --state=running

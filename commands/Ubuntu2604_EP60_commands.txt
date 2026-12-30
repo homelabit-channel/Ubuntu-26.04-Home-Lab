@@ -1,0 +1,135 @@
+Ubuntu 26.04 Home Lab - Episode 60: Your own cloud
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+Start: the snapshot "clean-web" (Episode 27). DNS: cloud CNAME ubu01.
+
+=== STEP 1  BUILD ===
+sudo apt install apache2 mariadb-server valkey bzip2 php-fpm php-mysql php-gd php-curl php-mbstring php-xml php-zip \
+  php-intl php-bcmath php-gmp php-redis php-apcu php-ldap php-imagick php-smbclient ffmpeg
+sudo mariadb
+CREATE DATABASE cloud CHARACTER SET utf8mb4;
+CREATE USER cloud@localhost IDENTIFIED BY 'LONG-PASSWORD';
+GRANT ALL ON cloud.* TO cloud@localhost;
+EXIT;
+
+wget https://download.nextcloud.com/server/releases/latest.tar.bz2
+wget https://download.nextcloud.com/server/releases/latest.tar.bz2.sha256
+sha256sum -c latest.tar.bz2.sha256 < latest.tar.bz2
+sudo tar xjf latest.tar.bz2 -C /var/www
+sudo mkdir -p /srv/cloud            (better: mount a second disk here, Episode 06)
+sudo chown -R www-data: /var/www/nextcloud /srv/cloud
+
+cd /var/www/nextcloud
+alias occ="sudo -u www-data php --define apc.enable_cli=1 occ"          (write it into ~/.bashrc, too)
+occ maintenance:install --database mysql --database-name cloud --database-user cloud --database-pass LONG-PASSWORD \
+  --admin-user boss --admin-pass OTHER-LONG-PASSWORD --data-dir /srv/cloud
+occ config:system:set trusted_domains 0 --value cloud.lab.homelabit.local
+occ config:system:set overwrite.cli.url --value https://cloud.lab.homelabit.local
+occ config:system:set memcache.local --value '\OC\Memcache\APCu'
+occ config:system:set memcache.locking --value '\OC\Memcache\Redis'
+occ config:system:set redis host --value 127.0.0.1
+occ config:system:set redis port --value 6379 --type integer
+occ config:system:set maintenance_window_start --value 18 --type integer        (UTC: 18 = 1 at night in Vietnam)
+occ config:system:set default_phone_region --value VN
+
+/etc/apache2/sites-available/cloud.conf
+<VirtualHost *:80>
+  ServerName cloud.lab.homelabit.local
+  Redirect permanent / https://cloud.lab.homelabit.local/
+</VirtualHost>
+<VirtualHost *:443>
+  ServerName cloud.lab.homelabit.local
+  DocumentRoot /var/www/nextcloud
+  Protocols h2 http/1.1
+  SSLEngine on
+  SSLCertificateFile    /etc/ssl/lab/lab.crt
+  SSLCertificateKeyFile /etc/ssl/lab/lab.key
+  Header always set Strict-Transport-Security "max-age=15552000"
+  <Directory /var/www/nextcloud>
+    Require all granted
+    AllowOverride All
+    Options FollowSymLinks MultiViews
+    <IfModule mod_dav.c>
+      Dav off
+    </IfModule>
+  </Directory>
+</VirtualHost>
+sudo a2enmod ssl http2 rewrite headers env dir mime proxy_fcgi setenvif
+sudo a2enconf php8.5-fpm
+sudo a2ensite cloud
+
+At the end of /etc/php/8.5/fpm/pool.d/www.conf:
+php_value[memory_limit] = 512M
+php_value[upload_max_filesize] = 16G
+php_value[post_max_size] = 16G
+sudo systemctl restart php8.5-fpm apache2
+
+Cron, /etc/cron.d/nextcloud (one line):
+*/5 * * * * www-data php --define apc.enable_cli=1 -f /var/www/nextcloud/cron.php
+occ background:cron
+
+Work on the list:
+occ setupchecks
+occ db:add-missing-indices
+occ maintenance:repair --include-expensive
+
+=== STEP 2  FILES ===
+occ user:add --display-name Anna anna
+Desktop:  sudo apt install nextcloud-desktop       Windows, Mac, phone: https://nextcloud.com/install
+WebDAV:   davs://cloud.lab.homelabit.local/remote.php/dav/files/anna/
+Test:     curl -u anna -T photo.jpg https://cloud.lab.homelabit.local/remote.php/dav/files/anna/photo.jpg
+Files that you copied by hand:   occ files:scan --all
+
+=== STEP 3  FAMILY ===
+occ app:install calendar
+occ app:install contacts
+occ app:install mail
+occ app:install spreed
+iPhone: Settings, Calendar, Accounts, Add, Other, CalDAV and CardDAV: cloud.lab.homelabit.local
+Android: the app DAVx5
+
+=== STEP 4  WORK ===
+Office (Podman, Episode 43). DNS: office CNAME ubu01.
+podman run -d --name office -p 127.0.0.1:9980:9980 -e "aliasgroup1=https://cloud.lab.homelabit.local:443" \
+  -e "extra_params=--o:ssl.enable=false --o:ssl.termination=true" docker.io/collabora/code
+The box must trust our office for the way back to the cloud. How: https://sdk.collaboraonline.com
+Apache in front of it (a site "office" with the same certificate lines):
+sudo a2enmod proxy proxy_http proxy_wstunnel
+  AllowEncodedSlashes NoDecode
+  ProxyPreserveHost On
+  ProxyPass        /browser           http://127.0.0.1:9980/browser retry=0
+  ProxyPass        /hosting/discovery http://127.0.0.1:9980/hosting/discovery retry=0
+  ProxyPass        /hosting/capabilities http://127.0.0.1:9980/hosting/capabilities retry=0
+  ProxyPassMatch   "/cool/(.*)/ws$"   ws://127.0.0.1:9980/cool/$1/ws nocanon
+  ProxyPass        /cool              http://127.0.0.1:9980/cool
+occ app:install richdocuments
+occ config:app:set richdocuments wopi_url --value https://office.lab.homelabit.local
+
+External storage:
+occ app:enable files_external
+Settings, Administration, External storage: SMB/CIFS, nas01.homelabit.local, share photos
+
+Active Directory:
+occ app:enable user_ldap
+Settings, Administration, LDAP/AD integration
+Server: ldaps://dc01.homelabit.local  636   User DN: reader@homelabit.local   Base DN: dc=homelabit,dc=local
+Users: only from the group cloud-users      Login attribute: sAMAccountName
+occ ldap:test-config s01
+
+=== BACKUP ===
+/usr/local/bin/cloud-backup
+#!/bin/bash
+set -euo pipefail
+O="sudo -u www-data php --define apc.enable_cli=1 /var/www/nextcloud/occ"
+B=/srv/backup/cloud; mkdir -p "$B"; chmod 700 "$B"
+$O maintenance:mode --on
+trap '$O maintenance:mode --off' EXIT
+mariadb-dump --single-transaction cloud | gzip > "$B/db-$(date +%F).sql.gz"
+rsync -a --delete /var/www/nextcloud/config/ "$B/config/"
+rsync -a --delete /srv/cloud/ "$B/data/"
+find "$B" -name 'db-*.gz' -mtime +14 -delete
+
+=== UPDATE ===
+Backup first. Never jump over a big version (35, 36, 37).
+sudo -u www-data php --define apc.enable_cli=1 /var/www/nextcloud/updater/updater.phar

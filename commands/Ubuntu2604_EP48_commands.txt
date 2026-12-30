@@ -1,0 +1,120 @@
+Ubuntu 26.04 Home Lab - Episode 48: The big stage
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  DRAWERS ===
+All three servers:  sudo apt install nfs-common
+helm repo add nfs https://kubernetes-sigs.github.io/nfs-subdir-external-provisioner/
+helm install carpenter nfs/nfs-subdir-external-provisioner \
+  --set nfs.server=192.168.10.50,nfs.path=/mnt/tank/k8s,storageClass.defaultClass=true
+kubectl get storageclass
+Keep the drawer when the order is deleted:   add   --set storageClass.reclaimPolicy=Retain
+
+--- drawer.yaml ---
+kind: PersistentVolumeClaim
+apiVersion: v1
+metadata: { name: drawer }
+spec:
+  accessModes: [ReadWriteMany]
+  resources: { requests: { storage: 5Gi } }
+--- end ---
+kubectl apply -f drawer.yaml && kubectl get pvc
+
+kubectl create secret generic db --from-literal=password=LONG-PASSWORD
+--- db.yaml ---
+apiVersion: v1
+kind: Service
+metadata: { name: db }
+spec:
+  clusterIP: None
+  selector: { app: db }
+  ports: [ { port: 5432 } ]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: db }
+spec:
+  serviceName: db
+  replicas: 1
+  selector: { matchLabels: { app: db } }
+  template:
+    metadata: { labels: { app: db } }
+    spec:
+      containers:
+      - name: db
+        image: postgres:18
+        env:
+        - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: db, key: password } } }
+        volumeMounts: [ { name: data, mountPath: /var/lib/postgresql } ]
+  volumeClaimTemplates:
+  - metadata: { name: data }
+    spec:
+      accessModes: [ReadWriteOnce]
+      resources: { requests: { storage: 2Gi } }
+--- end ---
+kubectl apply -f db.yaml
+kubectl exec db-0 -- psql -U postgres -c "CREATE TABLE fruit (name text, price numeric)"
+kubectl exec db-0 -- psql -U postgres -c "INSERT INTO fruit VALUES ('Mango',2.50)"
+kubectl delete pod db-0
+kubectl exec db-0 -- psql -U postgres -c "SELECT * FROM fruit"
+"Operation not permitted" at the start? The NAS must allow root for this folder (maproot user = root). Only in the lab.
+
+=== STEP 2  CHARTS ===
+helm install watch oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack -n watch --create-namespace
+kubectl -n watch get pods
+kubectl -n watch get secret watch-grafana -o jsonpath='{.data.admin-password}' | base64 -d; echo
+kubectl -n watch port-forward svc/watch-grafana 3000:80
+On your laptop: ssh -L 3000:localhost:3000 labadmin@ubu01      Browser: http://localhost:3000
+
+=== STEP 3  MACHINE ===
+V=$(curl -s https://storage.googleapis.com/kubevirt-prow/release/kubevirt/kubevirt/stable.txt); echo $V
+U=https://github.com/kubevirt/kubevirt/releases/download/$V
+kubectl apply --server-side -f $U/kubevirt-operator.yaml
+kubectl apply --server-side -f $U/kubevirt-cr.yaml
+kubectl -n kubevirt wait kv kubevirt --for condition=Available --timeout=15m
+curl -L -o virtctl $U/virtctl-$V-linux-amd64 && sudo install virtctl /usr/local/bin/
+
+--- vm.yaml ---
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata: { name: mini }
+spec:
+  runStrategy: Always
+  template:
+    metadata: { labels: { kubevirt.io/domain: mini } }
+    spec:
+      domain:
+        devices:
+          disks: [ { name: root, disk: { bus: virtio } } ]
+          interfaces: [ { name: default, masquerade: {} } ]
+        resources: { requests: { memory: 1Gi } }
+      networks: [ { name: default, pod: {} } ]
+      volumes:
+      - name: root
+        containerDisk: { image: quay.io/kubevirt/cirros-container-disk-demo }
+--- end ---
+kubectl apply -f vm.yaml
+kubectl get vmi
+virtctl console mini           (the login is on the screen, leave with Ctrl + ])
+virtctl stop mini / virtctl start mini / virtctl restart mini / virtctl vnc mini
+virtctl migrate mini
+virtctl expose vmi mini --name mini-ssh --port 22 --type NodePort
+
+=== STEP 4  CARD (ONLY WITH AN NVIDIA CARD, OTHERWISE JUST WATCH) ===
+helm repo add nvidia https://helm.ngc.nvidia.com/nvidia
+helm install gpu nvidia/gpu-operator -n gpu-operator --create-namespace
+kubectl describe node ubu03 | grep nvidia.com/gpu
+--- gpu.yaml ---
+apiVersion: v1
+kind: Pod
+metadata: { name: gpu-test }
+spec:
+  restartPolicy: Never
+  containers:
+  - name: test
+    image: ubuntu:26.04
+    command: [nvidia-smi]
+    resources: { limits: { nvidia.com/gpu: 1 } }
+--- end ---
+kubectl apply -f gpu.yaml && kubectl logs gpu-test

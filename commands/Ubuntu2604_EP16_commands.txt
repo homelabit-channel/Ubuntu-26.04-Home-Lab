@@ -1,0 +1,125 @@
+Ubuntu 26.04 Home Lab - Episode 16: Room service
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+NEVER start a second DHCP server in your home network. We use only vmbr1.
+
+=== STEP 1  SAFE ===
+Proxmox: PVE01 > Network > Create > Linux Bridge > Name vmbr1, no ports > Create > Apply Configuration
+Proxmox: UBU01 > Hardware > Add > Network Device > Bridge vmbr1
+UBU01:   ip -br link        (the new card, here ens19)
+
+sudo tee /etc/netplan/98-hotel.yaml > /dev/null <<'EOF'
+network:
+  version: 2
+  ethernets:
+    ens19: {addresses: [10.10.10.1/24]}
+EOF
+sudo chmod 600 /etc/netplan/98-hotel.yaml
+Proxmox console:
+sudo netplan try
+
+Our DNS server must know the new network (acl lab has 10.10.10.0/24, see Episode 14).
+
+=== STEP 2  KEA ===
+sudo apt install kea-dhcp4-server
+sudo mv /etc/kea/kea-dhcp4.conf /etc/kea/kea-dhcp4.conf.old
+sudo tee /etc/kea/kea-dhcp4.conf > /dev/null <<'EOF'
+{
+"Dhcp4": {
+  "interfaces-config": { "interfaces": [ "ens19" ] },
+  "lease-database": {
+    "type": "memfile",
+    "persist": true,
+    "name": "/var/lib/kea/kea-leases4.csv"
+  },
+  "valid-lifetime": 3600,
+  "option-data": [
+    { "name": "domain-name-servers", "data": "192.168.10.160" },
+    { "name": "domain-name", "data": "lab.homelabit.local" },
+    { "name": "domain-search", "data": "lab.homelabit.local" }
+  ],
+  "subnet4": [ {
+    "id": 1,
+    "subnet": "10.10.10.0/24",
+    "pools": [ { "pool": "10.10.10.100 - 10.10.10.199" } ],
+    "option-data": [ { "name": "routers", "data": "10.10.10.1" } ],
+    "reservations": [ {
+      "hw-address": "bc:24:11:00:00:50",
+      "ip-address": "10.10.10.50",
+      "hostname": "printer"
+    } ]
+  } ]
+}
+}
+EOF
+
+CONF=/etc/kea/kea-dhcp4.conf
+LEASES=/var/lib/kea/kea-leases4.csv
+sudo kea-dhcp4 -t $CONF
+sudo systemctl restart kea-dhcp4-server
+sudo ufw allow in on ens19
+Start the test machine in vmbr1, then:
+sudo cat $LEASES
+sudo journalctl -fu kea-dhcp4-server
+
+Internet for the guests? See masquerade in the commands file of Episode 09.
+
+=== STEP 3  FIXED ===
+Change the hw-address in "reservations" to the address of your test machine, then:
+sudo kea-dhcp4 -t $CONF && sudo systemctl restart kea-dhcp4-server
+On the guest: restart it, or
+sudo dhcpcd -n
+
+Remote control (Kea with control agent):
+sudo apt install kea-ctrl-agent jq       (choose "configured_password")
+Add to kea-dhcp4.conf, after "Dhcp4": {
+  "control-socket": { "socket-type": "unix", "socket-name": "/run/kea/kea4-ctrl-socket" },
+sudo systemctl restart kea-dhcp4-server kea-ctrl-agent
+curl -s -u kea-api -H "Content-Type: application/json" -d '{"command":"statistic-get-all","service":["dhcp4"]}' localhost:8000 | jq
+
+=== STEP 4  OTHERS (stop Kea first!) ===
+sudo systemctl disable --now kea-dhcp4-server
+
+dnsmasq, only DHCP (port=0 switches its DNS part off, because BIND uses port 53):
+sudo tee /etc/dnsmasq.d/hotel.conf > /dev/null <<'EOF'
+port=0
+interface=ens19
+bind-interfaces
+dhcp-range=10.10.10.100,10.10.10.199,1h
+dhcp-option=option:router,10.10.10.1
+dhcp-option=option:dns-server,192.168.10.160
+dhcp-option=option:domain-search,lab.homelabit.local
+dhcp-host=bc:24:11:00:00:50,10.10.10.50,printer
+EOF
+(sudo mkdir -p /etc/dnsmasq.d  if the folder is missing)
+sudo apt install dnsmasq
+sudo systemctl restart dnsmasq
+journalctl -u dnsmasq -n 20
+
+dnsmasq as a small DNS server (on a machine WITHOUT BIND), in /etc/dnsmasq.conf:
+domain-needed
+bogus-priv
+interface=ens18
+bind-interfaces
+expand-hosts
+domain=lab.homelabit.local
+Names come from /etc/hosts.
+
+ISC DHCP, only to learn (no new versions since the end of 2022):
+sudo systemctl disable --now dnsmasq
+sudo apt install isc-dhcp-server
+/etc/default/isc-dhcp-server:   INTERFACESv4="ens19"
+/etc/dhcp/dhcpd.conf:
+authoritative;
+option domain-name "lab.homelabit.local";
+option domain-name-servers 192.168.10.160;
+subnet 10.10.10.0 netmask 255.255.255.0 {
+  option routers 10.10.10.1;
+  range 10.10.10.100 10.10.10.199;
+}
+sudo systemctl restart isc-dhcp-server
+
+At the end, back to Kea:
+sudo systemctl disable --now isc-dhcp-server dnsmasq
+sudo systemctl enable --now kea-dhcp4-server

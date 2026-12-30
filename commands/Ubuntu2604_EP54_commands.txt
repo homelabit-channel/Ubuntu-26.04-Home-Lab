@@ -1,0 +1,106 @@
+Ubuntu 26.04 Home Lab - Episode 54: The cookbook
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+Check first: ssh ubu02 and ssh ubu03 must work without a password (Episode 4).
+
+=== STEP 1  KITCHEN (UBU01) ===
+sudo apt install ansible ansible-lint
+mkdir ~/play && cd ~/play
+hosts.ini
+[web]
+ubu02
+ubu03
+
+ansible.cfg
+[defaults]
+inventory = hosts.ini
+interpreter_python = auto_silent
+
+ansible all -m ping
+ansible all -a "uptime -p"
+ansible all -a "df -h /"
+ansible all -bK -m apt -a "update_cache=yes upgrade=dist"
+ansible ubu02 -m setup
+
+=== STEP 2 AND 3  RECIPE ===
+first.yml
+- name: A web server on every machine
+  hosts: web
+  become: true
+  vars:
+    text: "Fresh mangos!"
+  tasks:
+    - name: Install Nginx
+      ansible.builtin.apt: { name: nginx, state: present, update_cache: true }
+    - name: Our page
+      ansible.builtin.copy:
+        content: "<h1>{{ text }} Hello from {{ ansible_facts['hostname'] }}</h1>\n"
+        dest: /var/www/html/index.html
+        mode: "0644"
+      notify: Reload Nginx
+    - name: Only on small machines
+      ansible.builtin.debug: { msg: "Only {{ ansible_facts['memtotal_mb'] }} MB" }
+      when: ansible_facts['memtotal_mb'] < 4000
+  handlers:
+    - name: Reload Nginx
+      ansible.builtin.service: { name: nginx, state: reloaded }
+
+ansible-playbook first.yml --syntax-check
+ansible-playbook -K first.yml --check --diff
+ansible-playbook -K first.yml --limit ubu02
+ansible-playbook -K first.yml
+ansible-playbook -K first.yml          (the second time: changed=0)
+
+A loop:
+    - name: Some tools
+      ansible.builtin.apt: { name: "{{ item }}", state: present }
+      loop: [ htop, tree, curl ]
+
+The safe:
+ansible-vault create secret.yml
+ansible-playbook -K -J first.yml -e @secret.yml
+ansible-vault encrypt_string --name db_password 'LONG-PASSWORD'
+
+=== STEP 4  BOOK ===
+mkdir -p roles/web/{tasks,handlers,templates,defaults} roles/base/tasks
+roles/web/defaults/main.yml
+text: "Hello from a role"
+
+roles/web/tasks/main.yml
+- name: Install Nginx
+  ansible.builtin.apt: { name: nginx, state: present }
+- name: Our page
+  ansible.builtin.template: { src: index.html.j2, dest: /var/www/html/index.html, mode: "0644" }
+  notify: Reload Nginx
+
+roles/web/handlers/main.yml
+- name: Reload Nginx
+  ansible.builtin.service: { name: nginx, state: reloaded }
+
+roles/web/templates/index.html.j2
+<h1>{{ text }} on {{ ansible_facts['hostname'] }}</h1>
+
+roles/base/tasks/main.yml
+- name: Tools for every server
+  ansible.builtin.apt: { name: [htop, tree, curl], state: present }
+- name: The time zone
+  community.general.timezone: { name: Asia/Ho_Chi_Minh }
+
+site.yml
+- name: The web servers
+  hosts: web
+  become: true
+  roles: [ base, web ]
+
+users.yml (tasks from another file)
+- name: Anna has an account
+  ansible.builtin.user: { name: anna, shell: /bin/bash, groups: sudo, append: true }
+- name: Her key
+  ansible.posix.authorized_key: { user: anna, key: "{{ lookup('file', 'anna.pub') }}" }
+In a playbook:   tasks:  - ansible.builtin.import_tasks: users.yml
+
+ansible-playbook -K site.yml
+ansible-lint site.yml
+ansible-galaxy role init roles/new
+ansible-doc ansible.builtin.apt

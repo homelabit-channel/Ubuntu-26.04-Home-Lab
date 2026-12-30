@@ -1,0 +1,139 @@
+Ubuntu 26.04 Home Lab - Episode 39: The spam fighter
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+Start: the mail server from Episode 38. 4 to 6 GB of memory for ClamAV.
+
+=== STEP 1  SIGN ===
+sudo apt install rspamd redis-server
+sudo mkdir -p /var/lib/rspamd/dkim
+cd /var/lib/rspamd/dkim
+sudo rspamadm dkim_keygen -s mail1 -b 2048 -d lab.homelabit.local -k /var/lib/rspamd/dkim/lab.homelabit.local.mail1.key
+sudo chown -R _rspamd: /var/lib/rspamd/dkim
+sudo chmod 600 /var/lib/rspamd/dkim/*.key
+
+/etc/rspamd/local.d/redis.conf
+servers = "127.0.0.1";
+
+/etc/rspamd/local.d/dkim_signing.conf
+path = "/var/lib/rspamd/dkim/$domain.$selector.key";
+selector = "mail1";
+allow_username_mismatch = true;
+use_domain = "header";
+
+/etc/rspamd/local.d/actions.conf
+reject = 15;
+add_header = 6;
+greylist = 4;
+
+sudo postconf -e "smtpd_milters=inet:127.0.0.1:11332"
+sudo postconf -e "non_smtpd_milters=inet:127.0.0.1:11332"
+sudo postconf -e "milter_default_action=accept"
+sudo rspamadm configtest
+sudo systemctl restart rspamd && sudo systemctl reload postfix
+
+DNS records, with a new serial (the key in pieces, each in quotes):
+@                 TXT  "v=spf1 mx -all"
+mail1._domainkey  TXT  ( "v=DKIM1; k=rsa; " "p=THE-FIRST-PART" "THE-SECOND-PART" )
+_dmarc            TXT  "v=DMARC1; p=none; rua=mailto:postmaster@lab.homelabit.local"
+dig +short TXT mail1._domainkey.lab.homelabit.local
+
+=== STEP 2  CHECK ===
+gtube.txt, one line (the official test sentence, not real spam):
+XJS*C4JDBQADN1.NSBN3*2IDNEN*GTUBE-STANDARD-ANTI-UBE-TEST-EMAIL*C.34X
+swaks --server ubu01 --to ben@lab.homelabit.local --from x@example.net --body gtube.txt
+sudo grep -A2 DKIM-Signature /home/ben/Maildir/new/*
+
+The web page:
+rspamadm pw
+/etc/rspamd/local.d/worker-controller.inc
+password = "$2$...";
+sudo systemctl restart rspamd
+On your laptop:  ssh -L 11334:localhost:11334 labadmin@ubu01      Browser: http://localhost:11334
+
+=== STEP 3  SCAN ===
+sudo apt install clamav-daemon
+sudo journalctl -u clamav-freshclam -n 20       (wait for the first download)
+sudo usermod -aG clamav _rspamd
+/etc/rspamd/local.d/antivirus.conf
+clamav {
+  type = "clamav";
+  servers = "/run/clamav/clamd.ctl";
+  action = "reject";
+  scan_mime_parts = true;
+}
+sudo systemctl restart clamav-daemon rspamd
+Take the harmless test file eicar.com from https://www.eicar.org and send it:
+swaks --server ubu01 --to ben@lab.homelabit.local --from x@example.net --attach @eicar.com
+
+=== STEP 4  WEBMAIL ===
+Web server with PHP from Episode 27, and DNS: mail is already there.
+sudo apt install php-fpm php-sqlite3 php-mbstring php-xml php-intl php-curl php-zip php-gd php-imagick sqlite3
+Download roundcubemail-1.7.x-complete.tar.gz from https://github.com/roundcube/roundcubemail/releases
+sudo tar xzf roundcubemail-1.7.*-complete.tar.gz -C /var/www
+sudo mv /var/www/roundcubemail-1.7.? /var/www/mail
+sudo mkdir -p /var/lib/webmail
+sudo sqlite3 /var/lib/webmail/mail.db < /var/www/mail/SQL/sqlite.initial.sql
+sudo chown -R www-data: /var/lib/webmail /var/www/mail/temp /var/www/mail/logs
+
+/var/www/mail/config/config.inc.php
+<?php
+$config['db_dsnw']   = 'sqlite:////var/lib/webmail/mail.db?mode=0640';
+$config['imap_host'] = 'ssl://mail.lab.homelabit.local:993';
+$config['smtp_host'] = 'tls://mail.lab.homelabit.local:587';
+$config['smtp_user'] = '%u';
+$config['smtp_pass'] = '%p';
+$config['username_domain'] = '';
+$config['mail_domain'] = 'lab.homelabit.local';
+$config['des_key']   = '24-random-characters----';
+$config['product_name'] = 'Home Lab Mail';
+
+sudo chown root:www-data /var/www/mail/config/config.inc.php
+sudo chmod 640 /var/www/mail/config/config.inc.php
+The server must trust our office (Episode 10):
+sudo cp /etc/ssl/lab/ca.crt /usr/local/share/ca-certificates/homelab.crt && sudo update-ca-certificates
+
+/etc/apache2/sites-available/mail.conf
+<VirtualHost *:443>
+  ServerName mail.lab.homelabit.local
+  DocumentRoot /var/www/mail/public_html
+  SSLEngine on
+  SSLCertificateFile    /etc/ssl/lab/lab.crt
+  SSLCertificateKeyFile /etc/ssl/lab/lab.key
+  <Directory /var/www/mail/public_html>
+    AllowOverride All
+    Require all granted
+  </Directory>
+</VirtualHost>
+sudo a2enmod rewrite && sudo a2ensite mail && sudo systemctl restart apache2
+
+=== EXTRA  A REPORT EVERY MORNING ===
+sudo apt install pflogsumm
+sudo journalctl --since yesterday --until today -o short | pflogsumm
+/etc/cron.d/mail-report (one line):
+0 7 * * * root journalctl --since yesterday --until today -o short | pflogsumm | sendmail postmaster@lab.homelabit.local
+AWStats for mail: LogType=M in its settings, see Episode 29.
+
+=== EXTRA  THE CLASSIC WAY, INSTEAD OF RSPAMD ===
+SPF:
+sudo apt install postfix-policyd-spf-python
+Add to /etc/postfix/master.cf:
+policyd-spf  unix  -  n  n  -  0  spawn user=policyd-spf argv=/usr/bin/policyd-spf
+sudo postconf -e "smtpd_recipient_restrictions = reject_unauth_destination, check_policy_service unix:private/policyd-spf"
+
+DKIM:
+sudo apt install opendkim opendkim-tools
+/etc/opendkim.conf:  Domain lab.homelabit.local / Selector mail1 / KeyFile /etc/dkimkeys/mail1.private / Socket inet:8891@localhost
+sudo opendkim-genkey -b 2048 -d lab.homelabit.local -s mail1 -D /etc/dkimkeys && sudo chown opendkim: /etc/dkimkeys/*
+
+DMARC:
+sudo apt install opendmarc
+/etc/opendmarc.conf:  Socket inet:8893@localhost / RejectFailures false
+sudo postconf -e "smtpd_milters=inet:127.0.0.1:8891,inet:127.0.0.1:8893"
+
+Spam and virus:
+sudo apt install amavisd-new spamassassin clamav-daemon
+sudo adduser clamav amavis
+Open the two @bypass lines in /etc/amavis/conf.d/15-content_filter_mode
+sudo postconf -e "content_filter=smtp-amavis:[127.0.0.1]:10024"
+and add the two services smtp-amavis and 127.0.0.1:10025 from /usr/share/doc/amavisd-new/README.postfix.gz to master.cf

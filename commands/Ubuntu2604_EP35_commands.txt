@@ -1,0 +1,79 @@
+Ubuntu 26.04 Home Lab - Episode 35: The elephant
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  MEET (UBU01) ===
+sudo apt install postgresql
+sudo -u postgres psql
+CREATE ROLE shop LOGIN PASSWORD 'LONG-PASSWORD';
+CREATE ROLE copy LOGIN REPLICATION PASSWORD 'COPY-PASSWORD';
+CREATE DATABASE shop OWNER shop;
+\l
+\q
+pg_lsclusters
+
+=== STEP 2  DOOR ===
+cd /etc/postgresql/18/main
+sudo install -o postgres -m 644 /etc/ssl/lab/lab.crt .
+sudo install -o postgres -m 600 /etc/ssl/lab/lab.key .
+
+/etc/postgresql/18/main/conf.d/home.conf
+listen_addresses = '*'
+ssl_cert_file = '/etc/postgresql/18/main/lab.crt'
+ssl_key_file  = '/etc/postgresql/18/main/lab.key'
+max_slot_wal_keep_size = 2GB
+
+Add to /etc/postgresql/18/main/pg_hba.conf
+hostssl  shop         shop  192.168.10.0/24    scram-sha-256
+hostssl  replication  copy  192.168.10.161/32  scram-sha-256
+
+sudo systemctl restart postgresql
+sudo ufw allow from 192.168.10.0/24 to any port 5432 proto tcp
+
+From UBU02 (sudo apt install postgresql-client):
+psql "host=ubu01.lab.homelabit.local user=shop dbname=shop sslmode=verify-full sslrootcert=/etc/ssl/lab/ca.crt"
+\conninfo
+CREATE TABLE fruit (id int GENERATED ALWAYS AS IDENTITY, name text, price numeric(6,2));
+INSERT INTO fruit (name,price) VALUES ('Mango',2.50),('Papaya',1.80);
+SELECT * FROM fruit;
+
+=== STEP 3  BACKUP ===
+sudo -u postgres pg_dump -Fc shop > shop.dump
+sudo -u postgres pg_dumpall --globals-only > roles.sql
+pg_restore -l shop.dump
+sudo -u postgres dropdb shop
+sudo -u postgres createdb -O shop shop
+sudo -u postgres pg_restore -d shop < shop.dump
+Only one table:
+sudo -u postgres pg_restore -d shop -t fruit < shop.dump
+
+=== STEP 4  TWIN (UBU02) ===
+sudo apt install postgresql
+Copy lab.crt, lab.key and conf.d/home.conf from step 2 to UBU02 as well.
+sudo systemctl stop postgresql
+sudo mv /var/lib/postgresql/18/main /var/lib/postgresql/18/main.old
+echo "*:5432:*:copy:COPY-PASSWORD" | sudo -u postgres tee /var/lib/postgresql/.pgpass > /dev/null
+sudo chmod 600 /var/lib/postgresql/.pgpass
+sudo -u postgres pg_basebackup -h ubu01.lab.homelabit.local -U copy \
+  -D /var/lib/postgresql/18/main -R -X stream -C -S ubu02 -P
+sudo systemctl start postgresql
+sudo -u postgres psql -c "SELECT pg_is_in_recovery()"
+
+On UBU01: who is following?
+sudo -u postgres psql -x -c "SELECT client_addr, state FROM pg_stat_replication"
+
+The new king (UBU01 is stopped, on UBU02):
+sudo -u postgres psql -c "SELECT pg_promote()"
+
+A dead twin? Delete his bookmark:
+sudo -u postgres psql -c "SELECT pg_drop_replication_slot('ubu02')"
+
+The old king becomes the twin: the same step 4 on UBU01, with -h ubu02.lab.homelabit.local
+(UBU02 needs the pg_hba line for 192.168.10.160/32).
+
+=== EXTRA  PHPPGADMIN ===
+sudo apt install phppgadmin apache2
+sudo a2enconf phppgadmin && sudo systemctl reload apache2
+Browser: http://ubu01/phppgadmin     Only in the lab.
+The modern one, pgAdmin, is a program for your own computer: https://www.pgadmin.org

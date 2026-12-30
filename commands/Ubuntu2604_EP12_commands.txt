@@ -1,0 +1,82 @@
+Ubuntu 26.04 Home Lab - Episode 12: Health check
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  SCORE ===
+sudo apt install lynis
+sudo lynis audit system
+sudo grep -E "^warning|^suggestion" /var/log/lynis-report.dat
+sudo lynis show details SSH-7408
+
+OpenSCAP:
+sudo apt install openscap-scanner openscap-utils bzip2
+cd ~
+wget https://security-metadata.canonical.com/oval/com.ubuntu.$(lsb_release -cs).usn.oval.xml.bz2
+bunzip2 com.ubuntu.$(lsb_release -cs).usn.oval.xml.bz2
+oscap oval eval --report report.html com.ubuntu.$(lsb_release -cs).usn.oval.xml
+On your own computer:
+scp ubu01:~/report.html .
+
+=== STEP 2  FINGERPRINTS ===
+sudo apt install aide
+
+Folders that change all the time (do not watch them):
+sudo tee /etc/aide/aide.conf.d/99_home > /dev/null <<'EOF'
+!/var/log
+!/var/lib/apt
+!/var/lib/aide
+!/srv
+EOF
+
+First photo (some minutes):
+sudo aideinit
+sudo cp -p /var/lib/aide/aide.db.new /var/lib/aide/aide.db
+
+CONF=/etc/aide/aide.conf
+sudo touch /etc/stranger
+sudo aide --check -c $CONF
+sudo rm /etc/stranger
+
+New photo after updates:
+sudo aide --update -c $CONF
+sudo cp -p /var/lib/aide/aide.db.new /var/lib/aide/aide.db
+
+=== STEP 3  VIRUS ===
+sudo apt install clamav
+systemctl status clamav-freshclam
+sudo clamscan -r -i /srv/sftp
+
+Harmless test file (EICAR), see https://www.eicar.org/
+
+Rootkit hunter. Leave the online updates switched off:
+sudo apt install rkhunter
+sudo rkhunter --propupd
+sudo rkhunter --check --sk --rwo
+After each system update:
+sudo rkhunter --propupd
+
+=== STEP 4  NIGHT ===
+sudo mkdir -p /var/log/health && sudo chmod 700 /var/log/health
+sudo tee /usr/local/sbin/health-check > /dev/null <<'EOF'
+#!/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CONF=/etc/aide/aide.conf
+R=/var/log/health/$(date +%F).txt
+echo "===== LYNIS ====="            >  "$R"
+lynis audit system --quick --no-colors >> "$R" 2>&1
+echo "===== AIDE ====="             >> "$R"
+aide --check -c "$CONF"             >> "$R" 2>&1
+echo "===== CLAMAV ====="           >> "$R"
+clamscan -r -i /srv/sftp            >> "$R" 2>&1
+echo "===== RKHUNTER ====="         >> "$R"
+rkhunter --check --sk --rwo --nocolors >> "$R" 2>&1
+find /var/log/health -name '*.txt' -mtime +30 -delete
+EOF
+sudo chmod 700 /usr/local/sbin/health-check
+echo '30 2 * * * root /usr/local/sbin/health-check' | sudo tee /etc/cron.d/health-check
+
+Test it now:
+sudo /usr/local/sbin/health-check
+sudo ls /var/log/health
+sudo grep -h "Hardening index" /var/log/health/*.txt

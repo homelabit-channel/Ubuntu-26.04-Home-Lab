@@ -1,0 +1,100 @@
+Ubuntu 26.04 Home Lab - Episode 61: Say hello
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  PYTHON ===
+sudo apt install python3-venv
+mkdir ~/py && cd ~/py
+python3 -m venv room
+. room/bin/activate
+pip install django            (Django 5, like on Server World:  pip install "django<6")
+django-admin startproject hello .
+python manage.py migrate
+python manage.py createsuperuser
+python manage.py runserver
+
+hello/urls.py
+from django.http import HttpResponse
+from django.urls import path
+
+def hi(request):
+    return HttpResponse("Hello!")
+
+urlpatterns = [path('', hi)]
+
+For real:   pip install gunicorn && gunicorn hello.wsgi -b 127.0.0.1:8000      and Nginx in front
+In settings.py for real: DEBUG = False, ALLOWED_HOSTS = ['www.lab.homelabit.local']
+Leave the room: deactivate
+
+=== STEP 2  PHP ===
+sudo apt install php-cli php-xml php-mbstring php-curl php-zip php-intl php-sqlite3 composer
+echo '<?= "Hello from PHP " . PHP_VERSION;' > index.php
+php -S localhost:8001
+composer create-project laravel/laravel shop
+cd shop && php artisan serve
+composer create-project cakephp/app cake
+cd cake && bin/cake server
+For real: php-fpm with Nginx or Apache. The web folder is only  public/  (Laravel) or  webroot/  (CakePHP).
+
+=== STEP 3  RUBY ===
+sudo apt install ruby-full build-essential libyaml-dev libsqlite3-dev
+echo 'export GEM_HOME=~/gems PATH=~/gems/bin:$PATH' >> ~/.bashrc && . ~/.bashrc
+ruby -e '3.times { puts "Hello from Ruby" }'
+gem install rails
+rails new blog && cd blog
+rails generate scaffold Fruit name:string price:decimal
+rails db:migrate
+rails server              http://localhost:3000/fruits
+(Ubuntu also has a package "rails", version 7.2: older, but with security updates.)
+
+=== STEP 4  COMPILE ===
+Go:
+sudo apt install golang-go
+mkdir ~/go-hello && cd ~/go-hello
+main.go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func main() {
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Hello from Go")
+	})
+	http.ListenAndServe("localhost:8002", nil)
+}
+go mod init hello
+go run .
+go build -o hello && ./hello
+
+Rust:
+sudo apt install cargo
+cargo new hello-rust && cd hello-rust
+cargo run
+cargo build --release          (the program: target/release/hello-rust)
+
+.NET:
+sudo apt install dotnet-sdk-10.0
+dotnet new list
+dotnet new web -o hello-net && cd hello-net
+dotnet run --urls http://localhost:5005
+dotnet publish -c Release
+
+=== A SERVICE FOR YOUR PROGRAM ===
+/etc/systemd/system/hello.service
+[Unit]
+Description=Hello from Go
+After=network.target
+[Service]
+ExecStart=/usr/local/bin/hello
+DynamicUser=yes
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+sudo cp hello /usr/local/bin/ && sudo systemctl daemon-reload && sudo systemctl enable --now hello
+
+Task 1, how full is my disk:
+python3 -c "import shutil; d=shutil.disk_usage('/'); print(f'{d.used/d.total:.0%} full')"

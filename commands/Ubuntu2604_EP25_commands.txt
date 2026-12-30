@@ -1,0 +1,122 @@
+Ubuntu 26.04 Home Lab - Episode 25: Grow a new arm
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+Steps 1 to 3: the cluster from Episode 24, as root on UBU01 (sudo -i), HEALTH_OK.
+
+=== STEP 1  OBJECT ===
+apt install radosgw python3-boto3 jq
+cat >> /etc/ceph/ceph.conf <<'EOF'
+
+[client.rgw.ubu01]
+host = ubu01
+rgw frontends = beast port=7480
+log file = /var/log/ceph/radosgw.log
+EOF
+mkdir -p /var/lib/ceph/radosgw/ceph-rgw.ubu01
+ceph auth get-or-create client.rgw.ubu01 osd 'allow rwx' mon 'allow rw' -o /var/lib/ceph/radosgw/ceph-rgw.ubu01/keyring
+chown -R ceph:ceph /var/lib/ceph/radosgw
+systemctl enable --now ceph-radosgw@rgw.ubu01
+ufw allow from 192.168.10.0/24 to any port 7480 proto tcp
+curl http://ubu01:7480
+
+radosgw-admin user create --uid=anna --display-name="Anna"
+radosgw-admin user info --uid=anna | jq '.keys'
+
+cat > s3.py <<'EOF'
+import boto3, os
+s3 = boto3.client("s3", endpoint_url="http://ubu01:7480",
+  aws_access_key_id=os.environ["KEY"],
+  aws_secret_access_key=os.environ["SECRET"])
+s3.create_bucket(Bucket="photos")
+s3.upload_file("cat.jpg", "photos", "cat.jpg")
+print(s3.list_objects_v2(Bucket="photos")["KeyCount"])
+EOF
+echo meow > cat.jpg
+read -r KEY            (paste the access_key)
+read -rs SECRET        (paste the secret_key, you do not see it)
+export KEY SECRET
+python3 s3.py
+
+=== STEP 2  REPLACE (the disk of osd.1 on UBU02) ===
+ceph osd tree            (which number is on ubu02? Here: 1)
+On UBU02, as root, the NEW empty disk (check with lsblk, change sdX):
+ceph-volume lvm create --data /dev/sdX
+On UBU01. Wait for HEALTH_OK, then:
+ceph osd out 1
+ceph -w                  (end with Ctrl+C)
+ceph osd safe-to-destroy osd.1
+Only when it says "safe to destroy":
+UBU02:  systemctl disable --now ceph-osd@1
+UBU01:  ceph osd purge 1 --yes-i-really-mean-it
+ceph -s
+Now you can take the old disk out of UBU02.
+
+Before you restart a server on purpose:
+ceph osd set noout
+   ... update, restart ...
+ceph osd unset noout
+
+=== STEP 3  VOTE (UBU01, as root) ===
+ceph auth get mon. -o /root/mon.key
+ceph mon getmap -o /root/monmap
+for N in ubu02 ubu03; do
+  scp /root/mon.key /root/monmap $N:/tmp/
+  ssh $N "chown ceph:ceph /tmp/mon.key /tmp/monmap; mkdir -p /var/lib/ceph/mon/ceph-$N; chown ceph:ceph /var/lib/ceph/mon/ceph-$N; sudo -u ceph ceph-mon --mkfs -i $N --monmap /tmp/monmap --keyring /tmp/mon.key; rm /tmp/mon.key /tmp/monmap; systemctl enable --now ceph-mon@$N"
+  sleep 20
+  ceph mon stat
+done
+rm /root/mon.key /root/monmap
+ceph quorum_status | jq .quorum_names
+All three addresses into the settings, on all servers:
+sed -i 's/^mon host = .*/mon host = 192.168.10.160,192.168.10.161,192.168.10.162/' /etc/ceph/ceph.conf
+for N in ubu02 ubu03; do scp /etc/ceph/ceph.conf $N:/etc/ceph/; done
+
+Take a brain out:
+ceph mon remove ubu03
+ssh ubu03 systemctl disable --now ceph-mon@ubu03
+
+=== STEP 4  MODERN (cephadm) ===
+All three servers: back to the clean snapshot from BEFORE Ceph (updates, /etc/hosts and the empty disk must be there).
+All three:
+sudo apt install podman
+echo 'PermitRootLogin prohibit-password' | sudo tee /etc/ssh/sshd_config.d/05-lab-root.conf
+sudo sshd -t && sudo systemctl restart ssh
+sudo ufw allow from 192.168.10.0/24 to any port 3300,6789,8443,9283,6800:7568 proto tcp
+
+UBU01:
+sudo apt install cephadm
+sudo cephadm bootstrap --mon-ip 192.168.10.160
+Write down the URL, the user and the password. Browser: https://192.168.10.160:8443/
+Does it say that the user or group "ceph" is missing? Then first:
+sudo groupadd -g 167 ceph
+sudo useradd -u 167 -g 167 -d /run/cephadm -s /usr/sbin/nologin ceph
+
+The key of the cluster for the other two. Password login is off, so show it:
+sudo cat /etc/ceph/ceph.pub
+UBU02 and UBU03 (put the line between the quotes):
+sudo mkdir -p -m 700 /root/.ssh
+echo 'ssh-ed25519 AAAA... ceph-...' | sudo tee -a /root/.ssh/authorized_keys
+If root can already log in with a key, this is shorter:
+sudo ssh-copy-id -f -i /etc/ceph/ceph.pub root@ubu02
+
+UBU01:
+sudo cephadm shell -- ceph orch host add ubu02 192.168.10.161
+sudo cephadm shell -- ceph orch host add ubu03 192.168.10.162
+sudo cephadm shell -- ceph orch host ls
+sudo cephadm shell -- ceph orch device ls
+It takes ALL empty disks, now and later:
+sudo cephadm shell -- ceph orch apply osd --all-available-devices
+Only one disk instead:
+sudo cephadm shell -- ceph orch daemon add osd ubu01:/dev/sdX
+Stop taking new disks automatically:
+sudo cephadm shell -- ceph orch apply osd --all-available-devices --unmanaged=true
+sudo cephadm shell -- ceph -s
+sudo cephadm shell -- ceph versions
+
+Clean a disk with old data (everything is erased):
+sudo cephadm shell -- ceph orch device zap ubu02 /dev/sdX --force
+
+Update the cluster, one worker after the other (take the newest 20.2.x):
+sudo cephadm shell -- ceph orch upgrade start --ceph-version 20.2.5
+sudo cephadm shell -- ceph orch upgrade status

@@ -1,0 +1,97 @@
+Ubuntu 26.04 Home Lab - Episode 40: The machine room
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+In Proxmox: UBU01, Hardware, Processors, Type = host. Then switch UBU01 off and on again.
+
+=== STEP 1  INSTALL ===
+grep -cE 'vmx|svm' /proc/cpuinfo
+sudo apt install qemu-system-x86 libvirt-daemon-system virtinst libosinfo-bin
+sudo adduser labadmin libvirt        (log out, log in)
+echo 'export LIBVIRT_DEFAULT_URI=qemu:///system' >> ~/.bashrc && . ~/.bashrc
+virsh list --all
+
+=== STEP 2  FIRST ===
+IMG=resolute-server-cloudimg-amd64.img
+cd /var/lib/libvirt/images
+sudo wget https://cloud-images.ubuntu.com/resolute/current/$IMG
+
+~/user.yml   (your own public key from ~/.ssh/id_ed25519.pub)
+#cloud-config
+users:
+  - name: labadmin
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    ssh_authorized_keys: [ "ssh-ed25519 AAAA... labadmin@laptop" ]
+
+sudo virt-install --name mini1 --memory 2048 --vcpus 2 \
+  --disk size=20,backing_store=$PWD/$IMG \
+  --cloud-init user-data=$HOME/user.yml --osinfo ubuntu25.10 \
+  --network network=default --graphics none --noautoconsole
+(osinfo-query os | grep ubuntu   shows the names. Is ubuntu26.04 there? Then take it.)
+
+virsh domifaddr mini1
+ssh labadmin@THE-ADDRESS
+virsh console mini1        (leave with Ctrl + ])
+qemu-img info /var/lib/libvirt/images/mini1.qcow2
+
+=== STEP 3  BRIDGE ===
+In the console of Proxmox, not over SSH.
+sudo cp /etc/netplan/99-home.yaml ~/netplan.old
+/etc/netplan/99-home.yaml   (the file from Episode 02, this is the whole new content)
+network:
+  version: 2
+  ethernets:
+    ens18: { dhcp4: false }
+  bridges:
+    br0:
+      interfaces: [ens18]
+      addresses: [192.168.10.160/24]
+      routes: [ {to: default, via: 192.168.10.1} ]
+      nameservers: {addresses: [192.168.10.160, 192.168.10.10], search: [homelabit.local]}
+sudo chmod 600 /etc/netplan/99-home.yaml
+sudo netplan try
+bridge link
+(Do not add "parameters" to the bridge: then netplan try refuses.)
+
+New machines:            --network bridge=br0
+A machine that is there: virsh edit mini1       <source bridge='br0'/> and type='bridge'
+In Proxmox, the option "Firewall" of the network card of UBU01 must be off.
+
+=== STEP 4  CLONE ===
+sudo apt install guestfs-tools virt-top
+virsh list --all
+virsh start mini1 / virsh shutdown mini1 / virsh destroy mini1 (pull the plug)
+virsh autostart mini1
+virsh shutdown mini1
+sudo virt-clone -o mini1 -n mini2 --auto-clone
+sudo virt-sysprep -d mini2 --hostname mini2 --firstboot-command 'ssh-keygen -A && systemctl restart ssh'
+virsh start mini2
+
+Look inside from outside:
+sudo virt-df -h
+sudo virt-ls -d mini1 /etc
+sudo virt-cat -d mini1 /etc/hostname
+virt-top
+
+Snapshots:
+virsh snapshot-create-as mini1 clean
+virsh snapshot-revert mini1 clean
+virsh snapshot-list mini1
+
+Remove a machine and its disk (no way back):
+virsh undefine mini2 --remove-all-storage
+
+=== EXTRA  WITH A MOUSE ===
+On an Ubuntu desktop (UBU02, Episode 08):
+sudo apt install virt-manager
+virt-manager -c qemu+ssh://labadmin@ubu01/system
+Or in the browser: sudo apt install cockpit cockpit-machines      https://ubu01:9090
+
+=== EXTRA  THE SCREEN OVER VNC ===
+virsh edit mini1, in <devices>:
+<graphics type='vnc' port='5901' autoport='no' listen='127.0.0.1'/>
+<video><model type='virtio'/></video>
+On your laptop:  ssh -L 5901:localhost:5901 labadmin@ubu01
+Then open a VNC program with localhost:5901
+Never listen on 0.0.0.0. VNC has no good protection.

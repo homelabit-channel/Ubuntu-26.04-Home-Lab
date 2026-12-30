@@ -1,0 +1,273 @@
+Ubuntu 26.04 Home Lab - Episode 26: The night shift
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+Our settings files are short and complete. The original files stay next to them with the ending .old.
+
+=== STEP 1  TEAM (UBU01) ===
+A small file for the test in step 3:
+echo "color = blue" | sudo tee /etc/hello.conf
+
+sudo apt install postgresql
+sudo apt install bacula-director bacula-director-pgsql bacula-sd bacula-fd bacula-console
+  Answer No to all database questions (dbconfig-common).
+
+Database. Use your own password, only letters and numbers:
+sudo -u postgres createuser -P bacula
+sudo -u postgres createdb bacula -O bacula --encoding=SQL_ASCII --locale=C --template=template0
+sudo cp /usr/share/bacula-director/make_postgresql_tables /root/make_tables
+sudo sed -i 's/^db_name=.*/db_name=bacula/; s/^psql .*<<END-OF-DATA/psql -f - -d bacula -U bacula -h 127.0.0.1 <<END-OF-DATA/' /root/make_tables
+sudo bash /root/make_tables
+
+Folders:
+sudo mkdir -p /srv/bacula /srv/restore
+sudo chown bacula:tape /srv/bacula
+sudo chmod 750 /srv/bacula
+sudo chmod 700 /srv/restore
+
+Save the original files:
+cd /etc/bacula
+for F in bacula-dir bacula-sd bacula-fd bconsole; do sudo mv $F.conf $F.conf.old; done
+
+The boss:
+sudo tee /etc/bacula/bacula-dir.conf > /dev/null <<'EOF'
+Director {
+  Name = ubu01-dir
+  DIRport = 9101
+  DirAddress = 127.0.0.1
+  QueryFile = "/etc/bacula/scripts/query.sql"
+  WorkingDirectory = "/var/lib/bacula"
+  PidDirectory = "/run/bacula"
+  Maximum Concurrent Jobs = 5
+  Password = "PASS_CONSOLE"
+  Messages = Standard
+}
+Catalog {
+  Name = MyCatalog
+  dbname = "bacula"; dbuser = "bacula"; dbpassword = "PASS_DB"; DB Address = "127.0.0.1"
+}
+Messages {
+  Name = Standard
+  console = all, !skipped, !saved
+  append = "/var/log/bacula/bacula.log" = all, !skipped
+  catalog = all
+}
+Schedule {
+  Name = "WeeklyCycle"
+  Run = Full 1st sun at 23:05
+  Run = Differential 2nd-5th sun at 23:05
+  Run = Incremental mon-sat at 23:05
+}
+Pool {
+  Name = File
+  Pool Type = Backup
+  Recycle = yes
+  AutoPrune = yes
+  Volume Retention = 3 months
+  Maximum Volume Bytes = 10G
+  Maximum Volumes = 50
+  Label Format = "Vol-"
+}
+Storage {
+  Name = File1
+  Address = ubu01.lab.homelabit.local
+  SDPort = 9103
+  Password = "PASS_STORAGE"
+  Device = Disk1
+  Media Type = File1
+}
+FileSet {
+  Name = "Servers"
+  Include {
+    Options { signature = SHA256; compression = GZIP }
+    File = /etc
+    File = /srv
+    File = /home
+  }
+  Exclude {
+    File = /srv/bacula
+    File = /srv/restore
+  }
+}
+JobDefs {
+  Name = "Default"
+  Type = Backup
+  Level = Incremental
+  FileSet = "Servers"
+  Schedule = "WeeklyCycle"
+  Storage = File1
+  Pool = File
+  Messages = Standard
+  Write Bootstrap = "/var/lib/bacula/%c.bsr"
+}
+Client {
+  Name = ubu01-fd
+  Address = ubu01.lab.homelabit.local
+  FDPort = 9102
+  Catalog = MyCatalog
+  Password = "PASS_FILE"
+  File Retention = 60 days
+  Job Retention = 3 months
+  AutoPrune = yes
+}
+Job {
+  Name = "BackupClient1"
+  JobDefs = "Default"
+  Client = ubu01-fd
+}
+Job {
+  Name = "RestoreFiles"
+  Type = Restore
+  Client = ubu01-fd
+  Storage = File1
+  FileSet = "Servers"
+  Pool = File
+  Messages = Standard
+  Where = /srv/restore
+}
+EOF
+
+The warehouse:
+sudo tee /etc/bacula/bacula-sd.conf > /dev/null <<'EOF'
+Storage {
+  Name = ubu01-sd
+  SDPort = 9103
+  WorkingDirectory = "/var/lib/bacula"
+  Pid Directory = "/run/bacula"
+  Maximum Concurrent Jobs = 5
+  SDAddress = 0.0.0.0
+}
+Director {
+  Name = ubu01-dir
+  Password = "PASS_STORAGE"
+}
+Device {
+  Name = Disk1
+  Media Type = File1
+  Archive Device = /srv/bacula
+  LabelMedia = yes
+  Random Access = yes
+  AutomaticMount = yes
+  RemovableMedia = no
+  AlwaysOpen = no
+}
+Messages {
+  Name = Standard
+  director = ubu01-dir = all
+}
+EOF
+
+The reader:
+sudo tee /etc/bacula/bacula-fd.conf > /dev/null <<'EOF'
+Director {
+  Name = ubu01-dir
+  Password = "PASS_FILE"
+}
+FileDaemon {
+  Name = ubu01-fd
+  FDport = 9102
+  WorkingDirectory = /var/lib/bacula
+  Pid Directory = /run/bacula
+  Maximum Concurrent Jobs = 5
+  FDAddress = 0.0.0.0
+}
+Messages {
+  Name = Standard
+  director = ubu01-dir = all, !skipped, !restored
+}
+EOF
+
+The telephone:
+sudo tee /etc/bacula/bconsole.conf > /dev/null <<'EOF'
+Director {
+  Name = ubu01-dir
+  DIRport = 9101
+  address = 127.0.0.1
+  Password = "PASS_CONSOLE"
+}
+EOF
+
+Now the passwords. Change the first line to YOUR database password. The others are made for you:
+DBPASS=YOUR-DATABASE-PASSWORD
+sudo sed -i "s/PASS_DB/$DBPASS/" /etc/bacula/bacula-dir.conf
+for P in PASS_CONSOLE PASS_STORAGE PASS_FILE; do R=$(openssl rand -hex 20); sudo sed -i "s/$P/$R/" /etc/bacula/{bacula-dir,bacula-sd,bacula-fd,bconsole}.conf; done
+sudo chown root:bacula /etc/bacula/{bacula-dir,bacula-sd}.conf
+sudo chown root:root /etc/bacula/{bacula-fd,bconsole}.conf
+sudo chmod 640 /etc/bacula/{bacula-dir,bacula-sd,bacula-fd,bconsole}.conf
+
+No DNS from Episode 14? Put the names into /etc/hosts of both servers:
+192.168.10.160 ubu01.lab.homelabit.local
+192.168.10.161 ubu02.lab.homelabit.local
+
+Check and start:
+sudo bacula-dir -t
+sudo bacula-sd -t
+sudo bacula-fd -t
+sudo systemctl restart bacula-sd bacula-fd bacula-director
+sudo ufw allow from 192.168.10.161 to any port 9103
+
+=== STEP 2  BACKUP ===
+sudo bconsole
+*label
+    name: Vol-0001     pool: File
+*run
+    job: BackupClient1     then: yes
+*wait
+*messages
+*list jobs
+*list volumes
+*quit
+(The first backup is always Full, also when the plan says Incremental.)
+
+=== STEP 3  RESTORE ===
+sudo rm /etc/hello.conf
+sudo bconsole
+*restore
+    choose 5 (most recent backup for a client), then ubu01-fd
+$ cd /etc
+$ mark hello.conf
+$ done
+    yes
+*wait
+*messages
+*quit
+sudo cat /srv/restore/etc/hello.conf
+sudo cp -p /srv/restore/etc/hello.conf /etc/
+
+A file from another day: *restore, then choose 6 (backup before a date).
+
+=== STEP 4  MORE (UBU02) ===
+UBU02:
+sudo apt install bacula-fd
+sudo mv /etc/bacula/bacula-fd.conf /etc/bacula/bacula-fd.conf.old
+Make /etc/bacula/bacula-fd.conf like on UBU01, but with  Name = ubu02-fd
+and a new password for this server (openssl rand -hex 20).
+sudo chmod 640 /etc/bacula/bacula-fd.conf
+sudo bacula-fd -t && sudo systemctl restart bacula-fd
+sudo ufw allow from 192.168.10.160 to any port 9102
+
+UBU01, at the end of /etc/bacula/bacula-dir.conf:
+Client {
+  Name = ubu02-fd
+  Address = ubu02.lab.homelabit.local
+  FDPort = 9102
+  Catalog = MyCatalog
+  Password = "THE-PASSWORD-OF-UBU02"
+  File Retention = 60 days
+  Job Retention = 3 months
+  AutoPrune = yes
+}
+Job {
+  Name = "ubu02"
+  JobDefs = "Default"
+  Client = ubu02-fd
+}
+sudo bacula-dir -t && sudo systemctl restart bacula-director
+sudo bconsole      *status client=ubu02-fd      *run job=ubu02 yes      *messages
+
+The memory (catalog) needs a backup too, every night after the jobs:
+echo '30 4 * * * postgres pg_dump bacula > /var/lib/postgresql/bacula.sql' | sudo tee /etc/cron.d/bacula-catalog
+
+One copy offline, once per week, on a USB disk (check the folder first):
+sudo rsync -av /srv/bacula/ /media/usb/bacula/
+sudo cp /etc/bacula/*.conf /var/lib/postgresql/bacula.sql /media/usb/

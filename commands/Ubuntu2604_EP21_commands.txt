@@ -1,0 +1,129 @@
+Ubuntu 26.04 Home Lab - Episode 21: Copy machine
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  NIGHTLY (rsync) ===
+UBU01, as labadmin (lab key from Episode 05):
+mkdir -p ~/work && echo hello > ~/work/a.txt
+rsync -av ~/work/ labadmin@ubu02:backup/
+rsync -av ~/work/ labadmin@ubu02:backup/
+
+First only show, then do it:
+rsync -avn --delete ~/work/ labadmin@ubu02:backup/
+rsync -av --delete ~/work/ labadmin@ubu02:backup/
+Leave something out:
+rsync -av --exclude='*.tmp' ~/work/ labadmin@ubu02:backup/
+
+Every night at 1:00:
+crontab -e
+0 1 * * * rsync -a --delete ~/work/ labadmin@ubu02:backup/
+
+With old versions, a new folder for each day (saves space with hard links):
+cat > ~/versions.sh <<'EOF'
+#!/bin/bash
+# stops when the source is missing or empty
+[ -n "$(ls -A "$HOME/work" 2>/dev/null)" ] || { echo "source is empty, stop"; exit 1; }
+D=$HOME/versions
+mkdir -p "$D"
+T=$(date +%F)
+L=$(ls "$D" | grep -v "^$T$" | tail -1)
+rsync -a --delete ${L:+--link-dest="$D/$L"} "$HOME/work/" "$D/$T/" || exit 1
+ls "$D" | head -n -14 | while read -r old; do rm -rf "${D:?}/$old"; done
+EOF
+chmod 700 ~/versions.sh
+~/versions.sh && ls ~/versions
+
+=== STEP 2  LIVE (lsyncd) ===
+UBU02 opens the door "www" (no encryption, only for the lab):
+sudo mkdir -p /srv/www
+sudo tee /etc/rsyncd.conf > /dev/null <<'EOF'
+uid = root
+gid = root
+[www]
+  path = /srv/www
+  read only = no
+  hosts allow = 192.168.10.160
+  hosts deny = *
+EOF
+sudo systemctl enable --now rsync
+sudo ufw allow from 192.168.10.160 to any port 873 proto tcp
+
+UBU01:
+sudo apt install lsyncd
+sudo mkdir -p /srv/www /etc/lsyncd
+sudo tee /etc/lsyncd/lsyncd.conf.lua > /dev/null <<'EOF'
+settings { logfile = "/var/log/lsyncd.log" }
+sync {
+  default.rsync,
+  source = "/srv/www/",
+  target = "192.168.10.161::www",
+  delay  = 3
+}
+EOF
+sudo systemctl restart lsyncd
+echo "live" | sudo tee /srv/www/index.html
+UBU02, after some seconds:  cat /srv/www/index.html
+sudo tail -f /var/log/lsyncd.log
+
+=== STEP 3  LAPTOP (Syncthing) ===
+UBU01, as labadmin:
+sudo apt install syncthing
+sudo loginctl enable-linger labadmin
+systemctl --user enable --now syncthing
+sudo ufw allow from 192.168.10.0/24 to any port 22000
+sudo ufw allow from 192.168.10.0/24 to any port 21027 proto udp
+Your computer:
+ssh -L 8385:127.0.0.1:8384 ubu01
+Browser: http://localhost:8385     Set a user and password under Actions > Settings > GUI
+Install Syncthing on the laptop. Actions > Show ID, then Add Remote Device on the other side.
+Folder > Edit > File Versioning > Simple
+
+=== STEP 4  MIRROR (DRBD) ===
+WARNING: the disk is erased. Find the new empty 5 GB disk with lsblk on BOTH servers.
+Change sdX on both lines. The letters can be different.
+Both servers:
+sudo apt install drbd-utils
+sudo ufw allow from 192.168.10.0/24 to any port 7788 proto tcp
+sudo tee /etc/drbd.d/r0.res > /dev/null <<'EOF'
+resource r0 {
+  net { protocol C; }
+  on ubu01 {
+    address 192.168.10.160:7788;
+    device /dev/drbd0;
+    disk /dev/sdX;
+    meta-disk internal;
+  }
+  on ubu02 {
+    address 192.168.10.161:7788;
+    device /dev/drbd0;
+    disk /dev/sdX;
+    meta-disk internal;
+  }
+}
+EOF
+hostname                          (must be ubu01 / ubu02, like in the file)
+sudo modprobe drbd
+sudo drbdadm create-md r0 && sudo drbdadm up r0
+sudo systemctl enable drbd
+"Module drbd not found"?  sudo apt install linux-modules-extra-$(uname -r)
+
+Only UBU01:
+sudo drbdadm primary --force r0
+watch cat /proc/drbd              (wait for UpToDate/UpToDate)
+sudo mkfs.ext4 /dev/drbd0
+sudo mkdir -p /mnt/drbd           (on both servers)
+sudo mount /dev/drbd0 /mnt/drbd
+echo "from ubu01" | sudo tee /mnt/drbd/test.txt
+
+Change the side:
+UBU01:  sudo umount /mnt/drbd && sudo drbdadm secondary r0
+UBU02:  sudo drbdadm primary r0 && sudo mount /dev/drbd0 /mnt/drbd && cat /mnt/drbd/test.txt
+
+Split brain. The LOSER (his changes are gone):
+sudo umount /mnt/drbd
+sudo drbdadm disconnect r0
+sudo drbdadm secondary r0
+sudo drbdadm connect --discard-my-data r0
+The WINNER:
+sudo drbdadm connect r0

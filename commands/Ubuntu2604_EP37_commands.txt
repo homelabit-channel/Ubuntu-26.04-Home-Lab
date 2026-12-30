@@ -1,0 +1,129 @@
+Ubuntu 26.04 Home Lab - Episode 37: The waiting line
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  CACHE ===
+sudo apt install memcached php-memcached libmemcached-tools
+ss -tln | grep 11211
+memcstat --servers=127.0.0.1 | grep -E "get_hits|get_misses"
+More memory: the line -m in /etc/memcached.conf, then sudo systemctl restart memcached
+
+=== STEP 2  PAGE ===
+Web server with PHP from Episode 27 or 30. After php-memcached: sudo systemctl restart php8.5-fpm
+/var/www/www/slow.php
+<?php
+$m = new Memcached();
+$m->addServer('127.0.0.1', 11211);
+$text = $m->get('report');
+if ($text === false) {
+  sleep(2);
+  $text = 'Made at ' . date('H:i:s');
+  $m->set('report', $text, 60);
+}
+echo $text;
+
+curl -w ' %{time_total}\n' https://www.lab.homelabit.local/slow.php      (two times)
+Delete it from the shelf after a change:   $m->delete('report');
+
+Python (sudo apt install python3-pymemcache):
+from pymemcache.client.base import Client
+m = Client('127.0.0.1:11211'); m.set('salt', '2 kg', expire=60); print(m.get('salt'))
+
+=== STEP 3  QUEUE ===
+sudo apt install rabbitmq-server python3-pika
+sudo rabbitmq-plugins enable rabbitmq_management
+sudo rabbitmqctl delete_user guest
+sudo rabbitmqctl add_user boss LONG-PASSWORD
+sudo rabbitmqctl set_user_tags boss administrator
+sudo rabbitmqctl set_permissions -p / boss ".*" ".*" ".*"
+sudo rabbitmqctl add_user shop OTHER-PASSWORD
+sudo rabbitmqctl add_vhost shop
+sudo rabbitmqctl set_permissions -p shop shop ".*" ".*" ".*"
+sudo rabbitmqctl set_permissions -p shop boss ".*" ".*" ".*"
+sudo ufw allow from 192.168.10.0/24 to any port 5672,15672 proto tcp
+Browser: http://192.168.10.160:15672
+
+--- send.py ---
+import sys, pika
+host = 'localhost'
+login = pika.PlainCredentials('shop', 'OTHER-PASSWORD')
+con = pika.BlockingConnection(pika.ConnectionParameters(host, 5672, 'shop', login))
+ch = con.channel()
+ch.queue_declare('orders', durable=True, arguments={'x-queue-type': 'quorum'})
+ch.confirm_delivery()
+for text in sys.argv[1:]:
+    ch.basic_publish('', 'orders', text, pika.BasicProperties(delivery_mode=2))
+    print('sent:', text)
+con.close()
+
+--- work.py ---
+import sys, time, pika
+host = sys.argv[1] if len(sys.argv) > 1 else 'localhost'
+login = pika.PlainCredentials('shop', 'OTHER-PASSWORD')
+con = pika.BlockingConnection(pika.ConnectionParameters(host, 5672, 'shop', login))
+ch = con.channel()
+ch.queue_declare('orders', durable=True, arguments={'x-queue-type': 'quorum'})
+ch.basic_qos(prefetch_count=1)
+
+def work(ch, method, props, body):
+    print('got:', body.decode(), '...', end=' ', flush=True)
+    time.sleep(2)
+    ch.basic_ack(method.delivery_tag)
+    print('done')
+
+ch.basic_consume('orders', work)
+print('waiting for orders, stop with Ctrl + C')
+ch.start_consuming()
+
+Try it, with two windows:
+python3 send.py "2 coffees" "1 tea" "3 mangos"
+python3 work.py
+
+=== STEP 4  CLUSTER ===
+UBU02 and UBU03:
+sudo apt install rabbitmq-server
+The servers must know each other by the short name (ubu01, ubu02, ubu03): ping ubu01
+Open the gates between them, on all three:
+sudo ufw allow from 192.168.10.0/24 to any port 4369,25672 proto tcp
+
+Look at the cookie on UBU01:     sudo cat /var/lib/rabbitmq/.erlang.cookie
+Write it on UBU02 and UBU03 (it is a password, do not show it to anybody):
+sudo systemctl stop rabbitmq-server
+echo -n "THE-COOKIE" | sudo tee /var/lib/rabbitmq/.erlang.cookie > /dev/null
+sudo chown rabbitmq: /var/lib/rabbitmq/.erlang.cookie
+sudo chmod 400 /var/lib/rabbitmq/.erlang.cookie
+sudo systemctl start rabbitmq-server
+sudo rabbitmqctl stop_app
+sudo rabbitmqctl join_cluster rabbit@ubu01
+sudo rabbitmqctl start_app
+sudo rabbitmqctl cluster_status
+
+UBU01:
+sudo rabbitmq-queues grow rabbit@ubu02 all
+sudo rabbitmq-queues grow rabbit@ubu03 all
+python3 send.py "4 coffees" "2 teas"
+sudo systemctl stop rabbitmq-server
+
+UBU02:
+sudo rabbitmq-queues list_queues -p shop name messages
+python3 work.py ubu02
+
+=== EXTRA  WITHOUT PROGRAMMING ===
+The tool rabbitmqadmin comes from your own web page:
+wget http://localhost:15672/cli/rabbitmqadmin && chmod +x rabbitmqadmin
+./rabbitmqadmin -u shop -p OTHER-PASSWORD -V shop list queues
+
+=== EXTRA  PHP ===
+sudo apt install composer php-bcmath php-mbstring
+composer require php-amqplib/php-amqplib
+<?php require 'vendor/autoload.php';
+use PhpAmqpLib\Connection\AMQPStreamConnection;
+use PhpAmqpLib\Message\AMQPMessage;
+$con = new AMQPStreamConnection('localhost', 5672, 'shop', 'OTHER-PASSWORD', 'shop');
+$ch = $con->channel();
+$ch->basic_publish(new AMQPMessage('1 coffee', ['delivery_mode' => 2]), '', 'orders');
+$ch->close(); $con->close();
+
+=== EXTRA  MQTT FOR A SMART HOME ===
+sudo rabbitmq-plugins enable rabbitmq_mqtt      (port 1883)

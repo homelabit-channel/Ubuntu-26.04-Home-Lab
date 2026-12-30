@@ -1,0 +1,77 @@
+Ubuntu 26.04 Home Lab - Episode 42: The small rooms
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  VIRTUALBOX ===
+sudo add-apt-repository multiverse
+sudo apt install virtualbox
+VBoxManage --version
+echo "options kvm enable_virt_at_load=0" | sudo tee /etc/modprobe.d/kvm.conf
+sudo update-initramfs -u && sudo reboot
+
+After a kernel update, if the driver is missing:
+sudo apt install linux-headers-$(uname -r) && sudo dpkg-reconfigure virtualbox-dkms
+
+=== STEP 2  START ===
+VBoxManage list bridgedifs | grep ^Name
+VBoxManage createvm --name box1 --ostype Ubuntu_64 --register
+VBoxManage modifyvm box1 --memory 2048 --cpus 2 --vrde on
+VBoxManage modifyvm box1 --nic1 bridged --bridgeadapter1 ens18
+VBoxManage createmedium disk --filename box1.vdi --size 20000
+VBoxManage storagectl box1 --name SATA --add sata
+VBoxManage storageattach box1 --storagectl SATA --port 0 --device 0 --type hdd --medium box1.vdi
+VBoxManage storageattach box1 --storagectl SATA --port 1 --device 0 --type dvddrive --medium linux.iso
+VBoxManage startvm box1 --type headless
+
+VBoxManage list runningvms
+VBoxManage controlvm box1 acpipowerbutton
+VBoxManage snapshot box1 take clean
+VBoxManage snapshot box1 restore clean
+VBoxManage export box1 -o box1.ova
+VBoxManage import box1.ova
+The screen over remote desktop (port 3389) needs the Extension Pack: sudo apt install virtualbox-ext-pack
+Read its licence: free for private use, not free for a company.
+With a mouse, on a desktop: start the program "Oracle VirtualBox".
+
+=== STEP 3  LXC ===
+sudo apt install lxc
+sudo lxc-create -n room1 -t download -- -d ubuntu -r resolute -a amd64
+sudo lxc-start -n room1
+sudo lxc-attach -n room1
+sudo lxc-ls --fancy
+sudo lxc-info -n room1
+The firewall blocks the small bridge? Then:
+sudo ufw allow in on lxcbr0
+sudo ufw route allow in on lxcbr0
+
+/var/lib/lxc/room1/config
+lxc.net.0.link = br0
+lxc.start.auto = 1
+
+=== STEP 4  ROOMS ===
+/var/lib/lxc/room1/config
+lxc.cgroup2.memory.max = 500M
+lxc.cgroup2.cpu.max = 50000 100000
+While it runs:  sudo lxc-cgroup -n room1 memory.max 500M
+
+sudo lxc-stop -n room1
+sudo lxc-copy -n room1 -N test1 -s -B overlayfs
+sudo lxc-start -n test1
+sudo lxc-stop -n test1 && sudo lxc-destroy -n test1
+
+Ten rooms:
+for i in {1..10}; do sudo lxc-copy -n room1 -N r$i -s -B overlayfs; sudo lxc-start -n r$i; done; free -h
+
+A room without root (as labadmin):
+grep labadmin /etc/subuid /etc/subgid          (labadmin:100000:65536)
+echo "labadmin veth lxcbr0 10" | sudo tee -a /etc/lxc/lxc-usernet
+mkdir -p ~/.config/lxc
+~/.config/lxc/default.conf
+lxc.include = /etc/lxc/default.conf
+lxc.idmap = u 0 100000 65536
+lxc.idmap = g 0 100000 65536
+chmod o+x ~ ~/.local ~/.local/share 2>/dev/null
+lxc-create -n safe -t download -- -d ubuntu -r resolute -a amd64
+systemd-run --user --scope -p "Delegate=yes" -- lxc-start -n safe
+lxc-attach -n safe

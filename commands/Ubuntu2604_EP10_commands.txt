@@ -1,0 +1,105 @@
+Ubuntu 26.04 Home Lab - Episode 10: Trust me
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  TRUST (UBU01) ===
+mkdir -p ~/ca && chmod 700 ~/ca && cd ~/ca
+
+1. Our office (CA), 10 years. Choose a good passphrase:
+openssl req -x509 -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -days 3650 -keyout ca.key -out ca.crt -subj "/CN=Home Lab CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
+
+2. The server asks:
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ubu01.key -out ubu01.csr -subj "/CN=ubu01.homelabit.local"
+
+3. The office signs, 1 year:
+cat > ubu01.ext <<'EOF'
+subjectAltName=DNS:ubu01.homelabit.local,DNS:ubu01,IP:192.168.10.160
+extendedKeyUsage=serverAuth
+basicConstraints=CA:FALSE
+EOF
+openssl x509 -req -in ubu01.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -out ubu01.crt -extfile ubu01.ext
+openssl verify -CAfile ca.crt ubu01.crt
+
+Give it to Cockpit:
+sudo install -m 644 ubu01.crt /etc/cockpit/ws-certs.d/10-ubu01.crt
+sudo install -m 640 ubu01.key /etc/cockpit/ws-certs.d/10-ubu01.key
+sudo systemctl restart cockpit
+
+On your own computer:
+scp ubu01:~/ca/ca.crt .
+Windows: double click ca.crt > Install Certificate > Trusted Root Certification Authorities
+Mac:     Keychain Access > System > add ca.crt > Always Trust
+Ubuntu:  sudo cp ca.crt /usr/local/share/ca-certificates/homelab.crt && sudo update-ca-certificates
+Firefox may need: Settings > Certificates > Authorities > Import
+
+Keep ca.key on an encrypted USB stick, not on the server.
+
+Let's Encrypt (only with a real public domain and port 80 open from the internet):
+sudo apt install certbot
+sudo certbot certonly --standalone -d www.example.com
+
+=== STEP 2  PASSWORD ===
+sudo apt install libpam-pwquality
+sudo mkdir -p /etc/security/pwquality.conf.d
+printf 'minlen = 12\nusercheck = 1\n' | sudo tee /etc/security/pwquality.conf.d/home.conf
+su - anna
+passwd
+exit
+sudo chage -l anna
+sudo chage -M 60 anna
+sudo chage -M 99999 anna
+
+=== STEP 3  BAN ===
+DANGER: first open a second window and keep it open:  sudo -i
+Save the files:
+cp -a /etc/pam.d/common-auth /root/common-auth.save
+cp -a /etc/pam.d/common-account /root/common-account.save
+
+/etc/security/faillock.conf
+deny = 5
+unlock_time = 600
+
+/etc/pam.d/common-auth: the "Primary" block must look like this.
+Compare it with your file. If your file has more lines (sssd, winbind), stop here.
+auth  required                    pam_faillock.so preauth
+auth  [success=1 default=ignore]  pam_unix.so nullok
+auth  [default=die]               pam_faillock.so authfail
+auth  requisite                   pam_deny.so
+auth  required                    pam_permit.so
+
+/etc/pam.d/common-account: add this as the FIRST account line:
+account required pam_faillock.so
+
+Test with anna in another window, then:
+sudo faillock --user anna
+sudo faillock --user anna --reset
+
+Problem? In the root window:
+cp -a /root/common-auth.save /etc/pam.d/common-auth
+cp -a /root/common-account.save /etc/pam.d/common-account
+
+Fail2Ban. Change 192.168.10.20 to the address of your own computer:
+sudo apt install fail2ban
+sudo tee /etc/fail2ban/jail.local > /dev/null <<'EOF'
+[DEFAULT]
+ignoreip = 127.0.0.1/8 ::1 192.168.10.20
+bantime = 1h
+findtime = 10m
+maxretry = 5
+EOF
+sudo systemctl restart fail2ban
+sudo fail2ban-client status
+sudo fail2ban-client status sshd
+sudo fail2ban-client set sshd unbanip 192.168.10.161
+sudo fail2ban-client unban --all
+
+=== STEP 4  RIGHTS ===
+sudo apt install acl
+cd /srv && echo "secret" | sudo tee report.txt && sudo chmod 600 report.txt
+sudo setfacl -m u:anna:r report.txt
+getfacl report.txt
+ls -l report.txt
+su - anna -c "cat /srv/report.txt"
+sudo setfacl -x u:anna report.txt
+sudo setfacl -R -m u:anna:rx /srv/FOLDER

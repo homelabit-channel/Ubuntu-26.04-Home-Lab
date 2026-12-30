@@ -1,0 +1,90 @@
+Ubuntu 26.04 Home Lab - Episode 59: The moving address
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+UBU01 and UBU02: the same web server on both, for example Nginx with a page that says the name.
+ping 192.168.10.165        No answer? Then the address is free. Take it out of the DHCP range, too.
+
+=== STEP 1 TO 3 ===
+Both:
+sudo apt install keepalived curl
+sudo ufw allow proto vrrp from 192.168.10.0/24
+
+/etc/keepalived/keepalived.conf on UBU01
+global_defs {
+  enable_script_security
+  script_user root
+}
+vrrp_script web {
+  script "/usr/bin/curl -fsS -m 2 -o /dev/null http://localhost"
+  interval 2
+  fall 2
+  rise 2
+}
+vrrp_instance door {
+  state BACKUP
+  interface ens18
+  virtual_router_id 51
+  priority 150
+  advert_int 1
+  unicast_src_ip 192.168.10.160
+  unicast_peer { 192.168.10.161 }
+  virtual_ipaddress { 192.168.10.165/24 }
+  track_script { web }
+  notify "/etc/keepalived/notify.sh"
+}
+On UBU02 change three lines:
+  priority 100
+  unicast_src_ip 192.168.10.161
+  unicast_peer { 192.168.10.160 }
+The address should not go back alone?   Add  nopreempt  on both.
+
+/etc/keepalived/notify.sh on both (sudo chmod 755, owner root)
+#!/bin/bash
+# $1 = INSTANCE   $2 = name   $3 = MASTER, BACKUP or FAULT
+MSG="$(hostname): $2 is now $3"
+logger -t keepalived-notify "$MSG"
+echo "$MSG" | mail -s "$MSG" anna@lab.homelabit.local
+(mail: sudo apt install postfix bsd-mailx, see Episode 51)
+
+sudo keepalived -t
+sudo systemctl enable --now keepalived
+ip -br a show ens18
+while sleep 1; do curl -sm1 http://192.168.10.165; done
+Tests:  power off UBU01      then      sudo systemctl stop nginx
+sudo journalctl -u keepalived -n 20
+sudo tcpdump -ni ens18 vrrp
+
+=== STEP 4  PAIR ===
+Two addresses, both servers work. Add a second instance on both:
+vrrp_instance door2 {
+  state BACKUP
+  interface ens18
+  virtual_router_id 52
+  priority 100                 # UBU02: 150
+  advert_int 1
+  unicast_src_ip 192.168.10.160
+  unicast_peer { 192.168.10.161 }
+  virtual_ipaddress { 192.168.10.166/24 }
+  track_script { web }
+}
+DNS:  shop A 192.168.10.165    and    shop A 192.168.10.166
+
+Two addresses that always walk together:
+vrrp_sync_group router {
+  group { outside inside }
+}
+(outside and inside are the names of two instances. Track the script in the group, not in the instance.)
+
+HAProxy, Episode 32:       script "/usr/bin/curl -fsSk -m 2 -o /dev/null https://localhost"
+A program that must run:   vrrp_track_process haproxy { process haproxy }   and   track_process { haproxy }
+Kubernetes, Episode 47:    script "/usr/bin/curl -fsSk -m 2 -o /dev/null https://localhost:6443/readyz"
+                           and k8s in the DNS is an A record for 192.168.10.165
+A service binds to the address before it is there?
+echo 'net.ipv4.ip_nonlocal_bind = 1' | sudo tee /etc/sysctl.d/keepalived.conf && sudo sysctl --system
+
+Keepalived can also send the mail alone, in global_defs:
+  notification_email { anna@lab.homelabit.local }
+  notification_email_from keepalived@lab.homelabit.local
+  smtp_server 192.168.10.160
+and in the instance:   smtp_alert

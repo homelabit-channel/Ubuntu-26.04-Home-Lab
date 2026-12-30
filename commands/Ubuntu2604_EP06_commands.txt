@@ -1,0 +1,72 @@
+Ubuntu 26.04 Home Lab - Episode 06: More space
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+Take the snapshot BEFORE you add the new disks.
+WARNING: check the disk letters with lsblk before every command.
+
+=== PROXMOX ===
+UBU01 > Hardware > Add > Hard Disk: 20 GB, 10 GB, 10 GB
+
+=== STEP 1  LOOK ===
+lsblk
+df -h /
+sudo vgs
+sudo du -xh / -d1 | sort -h
+
+=== STEP 2  GROW ===
+sudo lvextend -r -L +10G ubuntu-vg/ubuntu-lv
+df -h /
+sudo vgs
+Forgot the -r?
+sudo resize2fs /dev/ubuntu-vg/ubuntu-lv
+
+=== STEP 3  A NEW DISK FOR FILES (sdb, 20 GB) ===
+sudo pvcreate /dev/sdb
+sudo vgcreate vg_data /dev/sdb
+sudo lvcreate -L 15G -n files vg_data
+sudo mkfs.ext4 /dev/vg_data/files
+sudo mkdir -p /srv/files
+echo '/dev/vg_data/files /srv/files ext4 defaults,nofail 0 2' | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload
+sudo mount -a
+df -h /srv/files
+
+Snapshot of the volume:
+sudo lvcreate -s -n p1 -L 2G vg_data/files
+Go back:
+sudo umount /srv/files
+sudo lvconvert --merge vg_data/p1
+sudo mount -a
+Or delete it:
+sudo lvremove vg_data/p1
+
+=== STEP 4  MIRROR (sdc and sdd, 10 GB each) ===
+sudo apt install mdadm
+sudo mdadm --create /dev/md0 --level=1 --raid-devices=2 /dev/sdc /dev/sdd
+cat /proc/mdstat
+sudo mkfs.ext4 /dev/md0
+sudo mkdir -p /srv/mirror
+sudo mdadm --detail --scan | sudo tee -a /etc/mdadm/mdadm.conf
+echo "UUID=$(sudo blkid -s UUID -o value /dev/md0) /srv/mirror ext4 defaults,nofail 0 2" | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload
+sudo mount -a
+
+Break it, and repair it:
+sudo mdadm /dev/md0 --fail /dev/sdd
+cat /proc/mdstat
+ls /srv/mirror
+sudo mdadm /dev/md0 --remove /dev/sdd
+sudo mdadm /dev/md0 --add /dev/sdd
+watch cat /proc/mdstat
+
+The same idea with LVM (example for two other empty disks):
+sudo lvcreate -L 5G -m1 -n mirror1 VOLUMEGROUP
+sudo lvcreate -L 5G -i2 -n stripe1 VOLUMEGROUP
+
+=== DISK HEALTH (real machine) ===
+sudo apt install nvme-cli hdparm
+sudo nvme list
+sudo nvme smart-log /dev/nvme0n1
+sudo hdparm -I /dev/sda
+sudo hdparm -Tt /dev/sda

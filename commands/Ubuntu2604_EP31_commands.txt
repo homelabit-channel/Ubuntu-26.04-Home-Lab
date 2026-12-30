@@ -1,0 +1,105 @@
+Ubuntu 26.04 Home Lab - Episode 31: The receptionist
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+DNS: shop CNAME ubu01.
+UBU02 and UBU03 (each one says its name):
+sudo apt install nginx
+echo "Hello from $(hostname)" | sudo tee /var/www/html/index.html
+sudo ufw allow from 192.168.10.160 to any port 80 proto tcp
+
+=== STEP 1 AND 2  FRONT AND SHARE (UBU01) ===
+/etc/nginx/sites-available/shop
+upstream team {
+  # least_conn;      or      ip_hash;
+  server 192.168.10.161 max_fails=2 fail_timeout=10s;
+  server 192.168.10.162 max_fails=2 fail_timeout=10s;
+}
+server {
+  listen 80;
+  server_name shop.lab.homelabit.local;
+  return 301 https://$host$request_uri;
+}
+server {
+  listen 443 ssl;
+  http2 on;
+  server_name shop.lab.homelabit.local;
+  ssl_certificate     /etc/ssl/lab/lab.crt;
+  ssl_certificate_key /etc/ssl/lab/lab.key;
+  location / {
+    proxy_pass http://team;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+}
+sudo ln -s ../sites-available/shop /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+for i in 1 2 3 4; do curl -s https://shop.lab.homelabit.local; done
+
+The real address in the log of UBU02 / UBU03 (/etc/nginx/conf.d/realip.conf):
+set_real_ip_from 192.168.10.160;
+real_ip_header X-Real-IP;
+
+=== STEP 3  STREAM ===
+sudo apt install libnginx-mod-stream
+sudo mkdir -p /etc/nginx/streams
+At the END of /etc/nginx/nginx.conf, outside of http { }:
+stream { include /etc/nginx/streams/*.conf; }
+
+/etc/nginx/streams/ssh.conf
+server {
+  listen 2222;
+  proxy_pass 192.168.10.161:22;
+}
+sudo nginx -t && sudo systemctl reload nginx
+sudo ufw allow from 192.168.10.0/24 to any port 2222,3128 proto tcp
+ssh -p 2222 labadmin@ubu01
+
+=== STEP 4  OUT (SQUID) ===
+sudo apt install squid apache2-utils
+sudo htpasswd -B -c /etc/squid/users anna
+sudo chown proxy: /etc/squid/users && sudo chmod 600 /etc/squid/users
+echo ".example.com" | sudo tee /etc/squid/blocked.txt
+
+/etc/squid/conf.d/lab.conf
+auth_param basic program /usr/lib/squid/basic_ncsa_auth /etc/squid/users
+auth_param basic realm Home Lab
+acl lab     src 192.168.10.0/24
+acl people  proxy_auth REQUIRED
+acl blocked dstdomain "/etc/squid/blocked.txt"
+http_access deny blocked
+http_access deny !lab
+http_access deny !people
+http_access allow people
+
+sudo squid -k parse && sudo systemctl restart squid
+curl -x http://ubu01:3128 -U anna http://example.org
+sudo tail -f /var/log/squid/access.log
+
+=== TASK  PROXMOX BEHIND THE RECEPTION ===
+A site pve.lab.homelabit.local with:
+  location / {
+    proxy_pass https://192.168.10.60:8006;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_read_timeout 3600s;
+    client_max_body_size 0;
+  }
+Without the two Upgrade lines, the console in the browser stays black.
+
+=== EXTRA  SQUID AS A RECEPTION ===
+http_port 80 accel defaultsite=shop.lab.homelabit.local
+cache_peer 192.168.10.161 parent 80 0 no-query originserver name=team
+acl shop dstdomain shop.lab.homelabit.local
+http_access allow shop
+cache_peer_access team allow shop
+
+=== EXTRA  A REPORT FOR SQUID (SARG) ===
+sudo apt install sarg      (if it is in your archive)
+sudo sarg -l /var/log/squid/access.log -o /var/www/html/squid
+A log about people is private data. Tell them, and know the law.

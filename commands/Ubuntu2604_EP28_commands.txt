@@ -1,0 +1,130 @@
+Ubuntu 26.04 Home Lab - Episode 28: The doorman
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+All blocks go into the part for 443 in /etc/apache2/sites-available/family.conf.
+After every change: sudo apache2ctl configtest && sudo systemctl reload apache2
+
+=== STEP 1  LOGIN ===
+sudo apt install apache2-utils
+sudo htpasswd -B -c /etc/apache2/users.htpasswd anna     (-c only for the first person!)
+sudo htpasswd -B    /etc/apache2/users.htpasswd ben
+
+<Directory /var/www/family/private>
+  AuthType Basic
+  AuthName "Private"
+  AuthUserFile /etc/apache2/users.htpasswd
+  Require valid-user
+</Directory>
+
+sudo mkdir -p /var/www/family/private
+curl -u anna --cacert /etc/ssl/lab/ca.crt https://family.lab.homelabit.local/private/
+
+With LDAP (Episode 19, 20):
+sudo a2enmod authnz_ldap
+In /etc/apache2/mods-available/ldap.conf add:
+LDAPTrustedGlobalCert CA_BASE64 /etc/ssl/lab/ca.crt
+
+<Directory /var/www/family/team>
+  AuthType Basic
+  AuthName "Team"
+  AuthBasicProvider ldap
+  AuthLDAPURL "ldap://ubu01.homelabit.local/ou=people,dc=homelabit,dc=local?uid" STARTTLS
+  Require valid-user
+</Directory>
+
+With Active Directory (Episode 21):
+  AuthLDAPURL "ldap://dc01.homelabit.local/cn=Users,dc=homelabit,dc=local?sAMAccountName" STARTTLS
+  AuthLDAPBindDN "reader@homelabit.local"
+  AuthLDAPBindPassword "LONG-PASSWORD"
+
+With Linux accounts (PAM):
+sudo apt install libapache2-mod-authnz-external pwauth
+sudo a2enmod authnz_external
+Outside of <Directory>:
+  AddExternalAuth pwauth /usr/sbin/pwauth
+  SetExternalAuthMethod pwauth pipe
+Inside:
+  AuthBasicProvider external
+  AuthExternal pwauth
+  Require valid-user
+
+=== STEP 2  DRIVE (WEBDAV) ===
+sudo a2enmod dav dav_fs dav_lock
+sudo mkdir -p /srv/webdav && sudo chown www-data: /srv/webdav
+
+Alias /files /srv/webdav
+<Directory /srv/webdav>
+  Dav On
+  SSLRequireSSL
+  AuthType Basic
+  AuthName "Files"
+  AuthUserFile /etc/apache2/users.htpasswd
+  Require valid-user
+</Directory>
+
+sudo systemctl restart apache2
+Test: curl -u anna --cacert /etc/ssl/lab/ca.crt -T photo.jpg https://family.lab.homelabit.local/files/
+
+=== STEP 3  SPEED AND SMALL DOORS ===
+sudo a2enmod ratelimit && sudo systemctl restart apache2
+<Location /download>
+  SetOutputFilter RATE_LIMIT
+  SetEnv rate-limit 500
+</Location>
+
+/etc/apache2/conf-available/security.conf
+  ServerTokens Prod
+  ServerSignature Off
+In each <Directory>:   Options -Indexes
+sudo a2dissite 000-default
+
+=== STEP 4  GUARD (MODSECURITY) ===
+sudo apt install libapache2-mod-security2 modsecurity-crs
+sudo cp /etc/modsecurity/modsecurity.conf-recommended /etc/modsecurity/modsecurity.conf
+sudo sed -i 's/^SecRuleEngine .*/SecRuleEngine On/' /etc/modsecurity/modsecurity.conf
+sudo systemctl restart apache2
+
+Attack your own page (only your own!). The answer must be 403:
+curl -s -o /dev/null -w '%{http_code}\n' "https://family.lab.homelabit.local/?file=../../etc/passwd"
+
+Which rule said no?
+sudo grep -oE 'id "[0-9]+"' /var/log/apache2/error.log | sort | uniq -c
+
+Switch off one rule for one page:
+<Location /wiki/edit>
+  SecRuleRemoveById 942100
+</Location>
+
+Only watch, do not stop:   SecRuleEngine DetectionOnly
+
+=== EXTRA  PERL AND PYTHON INSIDE APACHE ===
+Perl:
+sudo apt install libapache2-mod-perl2
+<Directory /var/www/perl>
+  SetHandler perl-script
+  PerlResponseHandler ModPerl::Registry
+  PerlOptions +ParseHeaders
+  Options +ExecCGI
+  Require all granted
+</Directory>
+Alias /perl /var/www/perl
+
+Python:
+sudo apt install libapache2-mod-wsgi-py3
+WSGIScriptAlias /hello /var/www/wsgi/hello.py
+<Directory /var/www/wsgi>
+  Require all granted
+</Directory>
+hello.py:
+def application(env, start):
+    start('200 OK', [('Content-Type', 'text/plain')])
+    return [b'Hello from Python\n']
+
+=== EXTRA  APACHE AS A RECEPTION (SEE EPISODE 31) ===
+sudo a2enmod proxy proxy_http
+  ProxyPreserveHost On
+  RequestHeader set X-Forwarded-Proto "https"      (needs: sudo a2enmod headers)
+  ProxyPass        / http://192.168.10.161/
+  ProxyPassReverse / http://192.168.10.161/

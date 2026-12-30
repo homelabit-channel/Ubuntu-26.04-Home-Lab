@@ -1,0 +1,88 @@
+Ubuntu 26.04 Home Lab - Episode 33: The big table
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+UBU01 and UBU02: clean snapshots without MariaDB.
+
+=== STEP 1  START (UBU01) ===
+sudo apt install mysql-server
+sudo mysql
+CREATE DATABASE shop;
+CREATE TABLE shop.fruit (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50), price DECIMAL(6,2));
+INSERT INTO shop.fruit (name,price) VALUES ('Mango',2.50),('Papaya',1.80);
+SELECT * FROM shop.fruit;
+UPDATE shop.fruit SET price=3.00 WHERE name='Mango';
+CREATE INDEX by_name ON shop.fruit (name);
+
+=== STEP 2  RIGHTS ===
+/etc/mysql/mysql.conf.d/zz-home.cnf       (the name starts with zz: the last file wins)
+[mysqld]
+bind-address = 0.0.0.0
+server-id = 160
+gtid_mode = ON
+enforce_gtid_consistency = ON
+
+sudo systemctl restart mysql
+sudo ufw allow from 192.168.10.0/24 to any port 3306 proto tcp
+
+sudo mysql
+CREATE USER 'shop'@'192.168.10.%' IDENTIFIED BY 'LONG-PASSWORD' REQUIRE SSL;
+GRANT SELECT, INSERT, UPDATE, DELETE ON shop.* TO 'shop'@'192.168.10.%';
+
+Test from UBU02:
+sudo apt install mysql-client
+mysql -h ubu01 -u shop -p -e status
+
+=== STEP 3  BACKUP ===
+sudo mysqldump --single-transaction --set-gtid-purged=OFF --databases shop > shop.sql
+sudo mysql -e "DROP DATABASE shop"
+sudo mysql < shop.sql
+sudo mysql -e "SELECT * FROM shop.fruit"
+
+Every night, /usr/local/bin/mysql-backup:
+#!/bin/bash
+set -euo pipefail
+D=/srv/backup/mysql; mkdir -p "$D"; chmod 700 "$D"
+mysqldump --single-transaction --set-gtid-purged=OFF --databases shop | gzip > "$D/shop-$(date +%F).sql.gz"
+find "$D" -name '*.sql.gz' -mtime +14 -delete
+Then:
+sudo chmod 700 /usr/local/bin/mysql-backup
+echo '15 2 * * * root /usr/local/bin/mysql-backup' | sudo tee /etc/cron.d/mysql-backup
+
+=== STEP 4  TWIN ===
+UBU01:
+sudo mysql
+INSTALL PLUGIN clone SONAME 'mysql_clone.so';
+CREATE USER 'copy'@'192.168.10.161' IDENTIFIED BY 'COPY-PASSWORD' REQUIRE SSL;
+GRANT REPLICATION SLAVE, BACKUP_ADMIN ON *.* TO 'copy'@'192.168.10.161';
+
+UBU02:
+sudo apt install mysql-server
+/etc/mysql/mysql.conf.d/zz-home.cnf
+[mysqld]
+bind-address = 0.0.0.0
+server-id = 161
+gtid_mode = ON
+enforce_gtid_consistency = ON
+read_only = ON
+
+sudo systemctl restart mysql
+sudo mysql
+INSTALL PLUGIN clone SONAME 'mysql_clone.so';
+SET GLOBAL clone_valid_donor_list='192.168.10.160:3306';
+CLONE INSTANCE FROM 'copy'@'192.168.10.160':3306 IDENTIFIED BY 'COPY-PASSWORD';
+(MySQL restarts by itself. Go in again: sudo mysql)
+CHANGE REPLICATION SOURCE TO SOURCE_HOST='192.168.10.160', SOURCE_USER='copy',
+  SOURCE_PASSWORD='COPY-PASSWORD', SOURCE_SSL=1, SOURCE_AUTO_POSITION=1;
+START REPLICA;
+SHOW REPLICA STATUS\G
+
+UBU01:  sudo mysql -e "INSERT INTO shop.fruit (name,price) VALUES ('Durian',9.90)"
+UBU02:  sudo mysql -e "SELECT * FROM shop.fruit"
+
+=== EXTRA  PHPMYADMIN ===
+See the text file of Episode 29. It is the same package.
+
+=== EXTRA  AN OLD USER WITH THE OLD PASSWORD METHOD ===
+ALTER USER 'old'@'%' IDENTIFIED WITH caching_sha2_password BY 'NEW-PASSWORD';

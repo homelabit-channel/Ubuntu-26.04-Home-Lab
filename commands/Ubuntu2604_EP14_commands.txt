@@ -1,0 +1,104 @@
+Ubuntu 26.04 Home Lab - Episode 14: The phone book
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  INSTALL (UBU01) ===
+sudo apt install bind9 bind9-utils bind9-dnsutils
+sudo ufw allow from 192.168.10.0/24 to any port 53
+sudo cp /etc/bind/named.conf.options /etc/bind/named.conf.options.old
+
+sudo tee /etc/bind/named.conf.options > /dev/null <<'EOF'
+acl lab { localhost; 192.168.10.0/24; 10.10.10.0/24; };
+options {
+  directory "/var/cache/bind";
+  allow-query { lab; };
+  recursion yes;
+  allow-transfer { none; };
+  dnssec-validation auto;
+  listen-on { any; };
+  listen-on-v6 { any; };
+};
+EOF
+(10.10.10.0/24 is our training network from Episode 16.)
+
+=== STEP 2  WRITE ===
+sudo tee /etc/bind/named.conf.local > /dev/null <<'EOF'
+zone "lab.homelabit.local" {
+  type primary;
+  file "/etc/bind/db.lab";
+};
+zone "10.168.192.in-addr.arpa" {
+  type primary;
+  file "/etc/bind/db.192.168.10";
+};
+EOF
+
+sudo tee /etc/bind/db.lab > /dev/null <<'EOF'
+$TTL 3600
+@     IN SOA ubu01.lab.homelabit.local. admin.lab.homelabit.local. (
+      2026123001 ; serial: the edition, make it bigger after each change
+      3600 900 604800 3600 )
+@     IN NS    ubu01.lab.homelabit.local.
+ubu01 IN A     192.168.10.160
+ubu02 IN A     192.168.10.161
+ubu03 IN A     192.168.10.162
+pve01 IN A     192.168.10.60
+web   IN CNAME ubu01
+EOF
+
+sudo tee /etc/bind/db.192.168.10 > /dev/null <<'EOF'
+$TTL 3600
+@     IN SOA ubu01.lab.homelabit.local. admin.lab.homelabit.local. (
+      2026123001
+      3600 900 604800 3600 )
+@     IN NS    ubu01.lab.homelabit.local.
+60    IN PTR   pve01.lab.homelabit.local.
+160   IN PTR   ubu01.lab.homelabit.local.
+161   IN PTR   ubu02.lab.homelabit.local.
+162   IN PTR   ubu03.lab.homelabit.local.
+EOF
+
+=== STEP 3  ASK ===
+sudo named-checkconf
+named-checkzone lab.homelabit.local /etc/bind/db.lab
+named-checkzone 10.168.192.in-addr.arpa /etc/bind/db.192.168.10
+sudo systemctl restart named
+dig @192.168.10.160 ubu02.lab.homelabit.local
+dig @192.168.10.160 -x 192.168.10.161
+
+Use it on UBU01. In /etc/netplan/99-home.yaml change only these two lines:
+        search: [lab.homelabit.local]
+        addresses: [192.168.10.160]
+Proxmox console:
+sudo netplan try
+resolvectl query ubu02
+ping -c 2 ubu02
+
+After each change of a zone file: bigger serial, then
+sudo rndc reload
+Clean the memory of a client:
+sudo resolvectl flush-caches
+
+Do you have a Windows domain controller (DC01, 192.168.10.10, homelabit.local)?
+Add to named.conf.options, inside of options { }:
+  validate-except { "homelabit.local"; };
+Add to named.conf.local:
+zone "homelabit.local" { type forward; forward only; forwarders { 192.168.10.10; }; };
+
+=== STEP 4  VIEWS (only to learn; make a snapshot first) ===
+With views, EVERY zone must be inside a view. named.conf.local looks like this:
+view "inside" {
+  match-clients { lab; };
+  recursion yes;
+  zone "lab.homelabit.local"      { type primary; file "/etc/bind/db.lab"; };
+  zone "10.168.192.in-addr.arpa"  { type primary; file "/etc/bind/db.192.168.10"; };
+};
+view "outside" {
+  match-clients { any; };
+  allow-query { any; };
+  recursion no;
+  zone "example.com" { type primary; file "/etc/bind/db.example.com"; };
+};
+BIND complains about the root hints? Then comment out the root-hints line in
+/etc/bind/named.conf and put it inside of the view "inside".

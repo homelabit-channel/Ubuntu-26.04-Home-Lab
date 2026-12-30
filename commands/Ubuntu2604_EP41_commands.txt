@@ -1,0 +1,82 @@
+Ubuntu 26.04 Home Lab - Episode 41: Moving day
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+UBU01 and UBU02: KVM and the bridge br0 from Episode 40, CPU type host.
+Gates between the two servers:
+sudo ufw allow from 192.168.10.0/24 to any port 22,49152:49215 proto tcp
+
+=== IS NESTED KVM ON? ===
+cat /sys/module/kvm_intel/parameters/nested       (AMD: kvm_amd)     Y or 1 is good.
+If not:  echo 'options kvm_intel nested=1' | sudo tee /etc/modprobe.d/kvm-nested.conf   and restart.
+A machine that wants KVM inside:   virsh edit mini1     <cpu mode='host-passthrough'/>
+
+=== STEP 1  MOVE ===
+UBU01:
+sudo ssh-keygen -t ed25519 -N ""        (file: /root/.ssh/id_ed25519)
+sudo cat /root/.ssh/id_ed25519.pub      copy this line
+UBU02:
+sudo tee -a /root/.ssh/authorized_keys      paste the line, Ctrl + D
+In sshd_config root needs:  PermitRootLogin prohibit-password      (remove key and line after the move)
+UBU01:
+sudo virsh -c qemu+ssh://root@ubu02/system list
+
+UBU02:
+cd /var/lib/libvirt/images
+sudo rsync -P labadmin@ubu01:/var/lib/libvirt/images/resolute-server-cloudimg-amd64.img .
+sudo qemu-img create -f qcow2 -F qcow2 -b $PWD/resolute-server-cloudimg-amd64.img mini1.qcow2 20G
+The CD of cloud-init is not needed any more. On UBU01:  sudo virsh domblklist mini1   and
+sudo virsh change-media mini1 sda --eject       (if a file is still in it)
+
+UBU01:
+sudo virsh migrate --live --persistent --undefinesource --copy-storage-inc --verbose \
+  mini1 qemu+ssh://root@ubu02/system
+Second window:  ping -i 0.2 THE-ADDRESS-OF-MINI1
+sudo virsh domjobinfo mini1
+
+It never ends?   sudo virsh migrate-setmaxdowntime mini1 500
+
+With a shared disk (the same NFS folder on both servers, Episode 17):
+/etc/fstab on both:   nas01.homelabit.local:/mnt/tank/vm  /var/lib/libvirt/shared  nfs4  defaults,_netdev  0 0
+sudo virsh migrate --live --persistent --undefinesource --verbose mini1 qemu+ssh://root@ubu02/system
+
+Only the disk moves, on the same server:
+sudo virsh blockcopy mini1 vda /srv/new/mini1.qcow2 --transient-job --wait --verbose --pivot
+Then change the path with virsh edit mini1.
+
+=== STEP 2  SECURE ===
+sudo apt install ovmf swtpm-tools
+sudo virt-install --name safe1 --memory 4096 --vcpus 2 --disk size=30 \
+  --cdrom /var/lib/libvirt/images/ubuntu-26.04-live-server-amd64.iso \
+  --boot uefi --tpm emulator,model=tpm-crb,version=2.0 \
+  --osinfo ubuntu25.10 --network bridge=br0 --graphics vnc,listen=127.0.0.1 --noautoconsole
+virsh vncdisplay safe1            (:0 is port 5900, go in with an SSH tunnel)
+Inside:  ls /dev/tpm*      mokutil --sb-state
+
+=== STEP 3  DEVICE (needs a real card) ===
+No graphics card? Practise with a second network card or a USB controller: only the numbers are different (lspci -nn).
+Never take the network card or disk controller that Proxmox itself needs. Look at the IOMMU groups first.
+1. BIOS: Intel VT-d or AMD-Vi on.
+2. Find it:
+lspci -nn | grep -i nvidia
+01:00.0 VGA ... [10de:2684]      01:00.1 Audio ... [10de:22ba]
+3. /etc/default/grub:  GRUB_CMDLINE_LINUX_DEFAULT="intel_iommu=on iommu=pt"      (AMD: only iommu=pt)
+sudo update-grub
+echo 'options vfio-pci ids=10de:2684,10de:22ba' | sudo tee /etc/modprobe.d/vfio.conf
+printf 'vfio\nvfio_iommu_type1\nvfio_pci\n' | sudo tee /etc/modules-load.d/vfio.conf
+echo 'softdep nvidia pre: vfio-pci' | sudo tee -a /etc/modprobe.d/vfio.conf
+sudo update-initramfs -u && sudo reboot
+lspci -nnk -d 10de:        must say: Kernel driver in use: vfio-pci
+4. virt-install ... --boot uefi --hostdev 01:00.0 --hostdev 01:00.1
+In Proxmox: UBU01, Hardware, Add, PCI Device, All Functions, PCI-Express (machine type q35).
+
+=== STEP 4  BUTTON ===
+sudo apt install python3-virtualbmc ipmitool
+sudo vbmcd
+sudo vbmc add mini1 --port 6230 --address 127.0.0.1 --username admin --password PW
+sudo vbmc start mini1
+sudo vbmc list
+I="ipmitool -I lanplus -H 127.0.0.1 -p 6230 -U admin -P PW"
+$I power status
+$I power soft
+$I power on

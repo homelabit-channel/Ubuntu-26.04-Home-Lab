@@ -1,0 +1,75 @@
+Ubuntu 26.04 Home Lab - Episode 62: The two scripts
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  NODE ===
+sudo apt install nodejs npm
+node --version
+mkdir ~/node && cd ~/node
+hello.mjs
+import { createServer } from 'node:http';
+createServer((request, answer) => {
+  answer.end('Hello from Node ' + process.version + '\n');
+}).listen(3000, 'localhost');
+node hello.mjs
+curl localhost:3000
+
+Two versions, with the tool n, without sudo:
+echo 'export N_PREFIX=~/n PATH=~/n/bin:$PATH' >> ~/.bashrc && . ~/.bashrc
+npx n 24
+hash -r && node --version
+npx n              (choose from the list)
+npx n rm 24
+
+=== STEP 2  FRONT ===
+Vite:
+npm create vite@latest shop -- --template react-ts
+cd shop && npm install
+npm run dev
+npm run build                  the finished files are in dist/
+On your laptop: ssh -L 5173:localhost:5173 labadmin@ubu01        Browser: http://localhost:5173
+Behind Nginx:   sudo cp -r dist/* /var/www/www/
+
+Angular:
+npx @angular/cli new shop2
+cd shop2 && npx ng serve       http://localhost:4200     (tunnel: -L 4200:localhost:4200)
+npm run build
+"Unsupported Node version"? Then take a newer Node with the tool n.
+
+Next.js:
+npx create-next-app@latest shop3
+cd shop3 && npm run dev        http://localhost:3000     (tunnel: -L 3000:localhost:3000)
+npm run build && npm start     (Next needs Node on the server)
+
+TypeScript alone:
+npm install --save-dev typescript && npx tsc --init
+
+=== STEP 3  JAVA ===
+sudo apt install openjdk-21-jdk openjdk-25-jdk
+sudo update-alternatives --config java
+sudo update-alternatives --config javac
+java -version
+Hello.java (Java 25)
+void main() {
+  IO.println("Hello from Java " + Runtime.version());
+}
+java Hello.java
+JAVA_HOME for programs:   /usr/lib/jvm/java-25-openjdk-amd64
+
+=== STEP 4  TOMCAT ===
+sudo apt install tomcat11
+curl -s localhost:8080 | head -3
+sudo tee /var/lib/tomcat11/webapps/ROOT/hello.jsp > /dev/null <<'EOF'
+<h1>Hello from <%= application.getServerInfo() %></h1>
+<p>It is <%= java.time.LocalTime.now() %></p>
+<p>Your browser: <%= request.getHeader("User-Agent") %></p>
+EOF
+curl -s localhost:8080/hello.jsp
+sudo cp shop.war /var/lib/tomcat11/webapps/
+Memory, /etc/default/tomcat11:
+JAVA_OPTS="-Djava.awt.headless=true -Xms512m -Xmx512m"
+sudo systemctl restart tomcat11
+Nginx in front (Episode 31): proxy_pass http://127.0.0.1:8080;
+Only for Nginx: in /etc/tomcat11/server.xml, in <Connector port="8080" ...> add   address="127.0.0.1"
+sudo journalctl -u tomcat11 -n 30

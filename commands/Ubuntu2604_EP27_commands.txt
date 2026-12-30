@@ -1,0 +1,101 @@
+Ubuntu 26.04 Home Lab - Episode 27: Hello, world
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== DNS FIRST ===
+In the zone file of lab.homelabit.local (Episode 15), with a new serial:
+www     CNAME ubu01
+family  CNAME ubu01
+Then: sudo rndc reload
+
+=== STEP 1  INSTALL ===
+sudo apt install apache2
+sudo ufw allow from 192.168.10.0/24 to any port 80,443 proto tcp
+echo "<h1>Hello, world</h1>" | sudo tee /var/www/html/index.html
+curl http://192.168.10.160
+
+=== STEP 2  SITES ===
+sudo mkdir -p /var/www/www /var/www/family
+echo "<h1>Hello from www</h1>" | sudo tee /var/www/www/index.html
+echo "<h1>Hello family</h1>"   | sudo tee /var/www/family/index.html
+
+/etc/apache2/sites-available/family.conf   (the same for www.conf, with the name www)
+<VirtualHost *:80>
+  ServerName family.lab.homelabit.local
+  DocumentRoot /var/www/family
+  CustomLog /var/log/apache2/family.log combined
+</VirtualHost>
+
+sudo a2ensite family www
+sudo apache2ctl configtest
+sudo systemctl reload apache2
+
+=== STEP 3  LOCK ===
+One certificate for all names (wildcard), with our office from Episode 10:
+cd ~/ca
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -keyout lab.key -out lab.csr -subj "/CN=lab.homelabit.local"
+
+cat > lab.ext <<'EOF'
+subjectAltName=DNS:lab.homelabit.local,DNS:*.lab.homelabit.local
+extendedKeyUsage=serverAuth
+basicConstraints=CA:FALSE
+EOF
+
+openssl x509 -req -in lab.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -days 365 -out lab.crt -extfile lab.ext
+
+sudo mkdir -p /etc/ssl/lab
+sudo cp lab.crt lab.key ca.crt /etc/ssl/lab/
+sudo chmod 600 /etc/ssl/lab/lab.key
+
+/etc/apache2/sites-available/family.conf   (complete, replaces the old one)
+<VirtualHost *:80>
+  ServerName family.lab.homelabit.local
+  Redirect permanent / https://family.lab.homelabit.local/
+</VirtualHost>
+<VirtualHost *:443>
+  ServerName family.lab.homelabit.local
+  DocumentRoot /var/www/family
+  CustomLog /var/log/apache2/family.log combined
+  Protocols h2 http/1.1
+  SSLEngine on
+  SSLCertificateFile    /etc/ssl/lab/lab.crt
+  SSLCertificateKeyFile /etc/ssl/lab/lab.key
+</VirtualHost>
+
+sudo a2enmod ssl http2
+sudo apache2ctl configtest && sudo systemctl restart apache2
+curl --cacert /etc/ssl/lab/ca.crt https://family.lab.homelabit.local
+
+=== STEP 4  PHP ===
+sudo apt install php-fpm
+sudo a2enmod proxy_fcgi setenvif
+sudo a2enconf php8.5-fpm
+sudo systemctl restart php8.5-fpm apache2
+echo '<h1>It is <?php echo date("H:i:s"); ?></h1>' | sudo tee /var/www/family/time.php
+curl --cacert /etc/ssl/lab/ca.crt https://family.lab.homelabit.local/time.php
+
+Now make the snapshot "clean-web". We use it often in this season.
+
+=== EXTRA  A PAGE FOR EACH USER ===
+sudo a2enmod userdir && sudo systemctl restart apache2
+chmod 711 $HOME && mkdir -p ~/public_html
+echo "<h1>My page</h1>" > ~/public_html/index.html
+Browser: https://family.lab.homelabit.local/~labadmin/
+
+=== EXTRA  THE SLOW WAY: MOD_PHP ===
+Only to know it. It switches HTTP/2 off.
+sudo apt install libapache2-mod-php
+
+=== EXTRA  OLD CGI PROGRAMS ===
+sudo a2enmod cgid && sudo systemctl restart apache2
+sudo tee /usr/lib/cgi-bin/hello > /dev/null <<'EOF'
+#!/bin/bash
+echo "Content-Type: text/plain"
+echo
+date
+EOF
+sudo chmod 755 /usr/lib/cgi-bin/hello
+curl http://192.168.10.160/cgi-bin/hello

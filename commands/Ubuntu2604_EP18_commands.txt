@@ -1,0 +1,116 @@
+Ubuntu 26.04 Home Lab - Episode 18: Hello, Windows
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  TEAM (UBU01) ===
+sudo apt install samba
+sudo groupadd team
+sudo usermod -aG team anna
+sudo usermod -aG team labadmin
+sudo mkdir -p /srv/team
+sudo chgrp team /srv/team
+sudo chmod 2770 /srv/team
+
+sudo tee -a /etc/samba/smb.conf > /dev/null <<'EOF'
+
+[team]
+  path = /srv/team
+  valid users = @team
+  read only = no
+  force group = team
+  create mask = 0660
+  directory mask = 2770
+EOF
+sudo smbpasswd -a anna
+sudo smbpasswd -a labadmin
+testparm -s && sudo systemctl restart smbd
+
+=== STEP 2  WINDOWS ===
+N=192.168.10.0/24
+sudo ufw allow from $N to any port 445
+
+Windows, with the mouse: Explorer > This PC > right click > Map network drive
+  Drive T:   Folder \\ubu01\team   Connect using different credentials
+Windows, command line:
+net use T: \\ubu01\team /user:anna
+net use T: /delete
+
+UBU01:
+sudo ls -l /srv/team
+sudo smbstatus
+
+From Linux:
+sudo apt install smbclient cifs-utils
+smbclient //ubu01/team -U anna -c 'ls'
+sudo mkdir -p /mnt/team
+sudo nano /root/.smb
+  username=anna
+  password=HER-SAMBA-PASSWORD
+sudo chmod 600 /root/.smb
+sudo mount -t cifs //ubu01/team /mnt/team -o credentials=/root/.smb,uid=anna,gid=team
+/etc/fstab, one single line:
+//ubu01/team /mnt/team cifs credentials=/root/.smb,uid=anna,gid=team,nofail,x-systemd.automount,_netdev 0 0
+
+An open share for everybody (NOT recommended, Windows 11 blocks it):
+  map to guest = bad user          in [global]
+  [open]  path = /srv/open  guest ok = yes  read only = yes
+
+=== STEP 3  FTP ===
+NET=192.168.10.0/24
+sudo adduser scanner
+echo 'DenyUsers scanner' | sudo tee /etc/ssh/sshd_config.d/30-scanner.conf
+sudo sshd -t && sudo systemctl restart ssh
+
+sudo apt install vsftpd
+sudo tee -a /etc/vsftpd.conf > /dev/null <<'EOF'
+write_enable=YES
+chroot_local_user=YES
+allow_writeable_chroot=YES
+pasv_min_port=60000
+pasv_max_port=60100
+userlist_enable=YES
+userlist_deny=NO
+userlist_file=/etc/vsftpd.userlist
+EOF
+echo scanner | sudo tee /etc/vsftpd.userlist        (only these users may use FTP)
+sudo systemctl restart vsftpd
+sudo ufw allow from $NET to any port 21 proto tcp
+sudo ufw allow from $NET to any port 60000:60100 proto tcp
+
+=== STEP 4  SAFE ===
+sudo install -m 644 ~/ca/ubu01.crt /etc/ssl/private/ubu01.crt
+sudo install -m 600 ~/ca/ubu01.key /etc/ssl/private/ubu01.key
+Remove the old rsa_ and ssl_ lines from /etc/vsftpd.conf, then:
+sudo tee -a /etc/vsftpd.conf > /dev/null <<'EOF'
+ssl_enable=YES
+rsa_cert_file=/etc/ssl/private/ubu01.crt
+rsa_private_key_file=/etc/ssl/private/ubu01.key
+force_local_logins_ssl=YES
+force_local_data_ssl=YES
+require_ssl_reuse=NO
+EOF
+sudo systemctl restart vsftpd
+
+Test with FileZilla: Protocol FTP, Encryption "Require explicit FTP over TLS"
+Test with Linux:
+sudo apt install lftp
+lftp -e 'set ftp:ssl-force true; set ssl:ca-file ca.crt; ls; bye' -u scanner ubu01.homelabit.local
+(This name must be in your /etc/hosts, because the certificate has it.)
+
+ProFTPD (instead of vsftpd, never both):
+sudo systemctl disable --now vsftpd
+sudo apt install proftpd-core proftpd-mod-crypto
+/etc/proftpd/proftpd.conf:   DefaultRoot ~      PassivePorts 60000 60100      Include /etc/proftpd/tls.conf
+/etc/proftpd/modules.conf:   LoadModule mod_tls.c
+/etc/proftpd/tls.conf:
+TLSEngine on
+TLSLog /var/log/proftpd/tls.log
+TLSProtocol TLSv1.2 TLSv1.3
+TLSRSACertificateFile /etc/ssl/private/ubu01.crt
+TLSRSACertificateKeyFile /etc/ssl/private/ubu01.key
+TLSRequired on
+AppArmor stops the certificate? Add this line to /etc/apparmor.d/proftpd, before the last }
+  /etc/ssl/private/** r,
+sudo apparmor_parser -r /etc/apparmor.d/proftpd
+sudo systemctl restart proftpd

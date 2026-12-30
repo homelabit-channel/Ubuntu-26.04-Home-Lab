@@ -1,0 +1,125 @@
+Ubuntu 26.04 Home Lab - Episode 38: You've got mail
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+Lab only. Do not open this server to the internet.
+
+DNS, in the zone lab.homelabit.local, with a new serial:
+mail   A    192.168.10.160
+@      MX   10 mail.lab.homelabit.local.
+Reverse zone: 160 PTR mail.lab.homelabit.local.
+
+=== STEP 1  SEND ===
+sudo apt install postfix swaks          (Internet Site, lab.homelabit.local)
+sudo postconf -e "myhostname = mail.lab.homelabit.local"
+sudo postconf -e "mydomain = lab.homelabit.local"
+sudo postconf -e "myorigin = lab.homelabit.local"
+sudo postconf -e "mydestination = lab.homelabit.local, localhost"
+sudo postconf -e "home_mailbox = Maildir/"
+sudo systemctl restart postfix
+sudo ufw allow from 192.168.10.0/24 to any port 25,587,993 proto tcp
+sudo adduser anna
+sudo adduser ben
+swaks --to ben@lab.homelabit.local --from anna@lab.homelabit.local --server ubu01
+sudo ls /home/ben/Maildir/new
+
+=== STEP 2  READ ===
+sudo apt install dovecot-imapd dovecot-lmtpd
+/etc/dovecot/local.conf       (Dovecot 2.4. Guides for 2.3 do not work.)
+mail_driver = maildir
+mail_path = ~/Maildir
+mail_inbox_path = ~/Maildir
+ssl = required
+ssl_server_cert_file = /etc/ssl/lab/lab.crt
+ssl_server_key_file  = /etc/ssl/lab/lab.key
+
+service auth {
+  unix_listener /var/spool/postfix/private/auth {
+    mode = 0660
+    user = postfix
+    group = postfix
+  }
+}
+
+sudo doveconf -n
+sudo systemctl restart dovecot
+curl -u ben imaps://mail.lab.homelabit.local/
+curl -u ben "imaps://mail.lab.homelabit.local/INBOX;MAILINDEX=1"
+
+=== STEP 3  LOCK ===
+sudo postconf -e "smtpd_tls_cert_file = /etc/ssl/lab/lab.crt"
+sudo postconf -e "smtpd_tls_key_file = /etc/ssl/lab/lab.key"
+sudo postconf -e "smtpd_tls_security_level = may"
+sudo postconf -e "smtpd_tls_auth_only = yes"
+sudo postconf -e "smtpd_sasl_type = dovecot"
+sudo postconf -e "smtpd_sasl_path = private/auth"
+sudo postconf -e "smtpd_relay_restrictions = permit_mynetworks, permit_sasl_authenticated, reject_unauth_destination"
+sudo postconf -e "mynetworks = 127.0.0.0/8 [::1]/128"
+
+Door 587:
+sudo postconf -M submission/inet='submission inet n - n - - smtpd'
+sudo postconf -P submission/inet/syslog_name=postfix/submission \
+  submission/inet/smtpd_tls_security_level=encrypt \
+  submission/inet/smtpd_sasl_auth_enable=yes \
+  submission/inet/smtpd_client_restrictions=permit_sasl_authenticated,reject
+sudo systemctl restart postfix
+
+Test after EVERY change, from another machine (UBU02):
+swaks --server ubu01 --from x@example.net --to y@example.com
+  must say: 554 5.7.1 Relay access denied
+swaks --server mail.lab.homelabit.local:587 --tls -au anna --from anna@lab.homelabit.local --to ben@lab.homelabit.local
+
+Thunderbird or phone: IMAP mail.lab.homelabit.local 993 SSL/TLS, SMTP 587 STARTTLS, user anna.
+
+=== STEP 4  DOMAINS ===
+DNS: club   MX 10 mail.lab.homelabit.local.
+sudo groupadd -g 5000 vmail
+sudo useradd -u 5000 -g vmail -d /srv/vmail -m -s /usr/sbin/nologin vmail
+
+sudo postconf -e "virtual_mailbox_domains = club.lab.homelabit.local"
+sudo postconf -e "virtual_mailbox_maps = hash:/etc/postfix/virtual_mailbox"
+sudo postconf -e "virtual_alias_maps = hash:/etc/postfix/virtual_alias"
+sudo postconf -e "virtual_transport = lmtp:unix:private/dovecot-lmtp"
+
+/etc/postfix/virtual_mailbox
+carla@club.lab.homelabit.local   ok
+
+/etc/postfix/virtual_alias
+info@club.lab.homelabit.local    carla@club.lab.homelabit.local
+
+sudo postmap /etc/postfix/virtual_mailbox /etc/postfix/virtual_alias
+
+Add to /etc/dovecot/local.conf
+passdb passwd-file {
+  passwd_file_path = /etc/dovecot/users
+}
+userdb static {
+  userdb_static_allow_all_users = yes
+  fields {
+    uid = 5000
+    gid = 5000
+    home = /srv/vmail/%{user | domain}/%{user | username}
+  }
+}
+service lmtp {
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {
+    mode = 0600
+    user = postfix
+    group = postfix
+  }
+}
+protocol lmtp {
+  auth_username_format = %{user | lower}
+}
+
+One line for each member in /etc/dovecot/users:
+doveadm pw -s BLF-CRYPT
+carla@club.lab.homelabit.local:{BLF-CRYPT}$2y$05$...
+sudo chown root:dovecot /etc/dovecot/users && sudo chmod 640 /etc/dovecot/users
+sudo systemctl restart dovecot postfix
+swaks --server ubu01 --from anna@lab.homelabit.local --to info@club.lab.homelabit.local
+curl -u carla@club.lab.homelabit.local "imaps://mail.lab.homelabit.local/INBOX;MAILINDEX=1"
+
+=== TASKS ===
+An address for the family, in /etc/aliases:    family: anna, ben, carla      then: sudo newaliases
+Follow a letter:   sudo journalctl | grep THE-ID

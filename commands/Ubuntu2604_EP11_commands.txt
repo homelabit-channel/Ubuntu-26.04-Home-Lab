@@ -1,0 +1,76 @@
+Ubuntu 26.04 Home Lab - Episode 11: Who did that?
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  WATCH ===
+sudo apt install auditd
+sudo tee /etc/audit/rules.d/home.rules > /dev/null <<'EOF'
+-a always,exit -F arch=b64 -F path=/etc/hosts -F perm=wa -F key=hosts
+-a always,exit -F arch=b64 -F path=/etc/passwd -F perm=wa -F key=users
+-a always,exit -F arch=b64 -F path=/etc/shadow -F perm=wa -F key=users
+-a always,exit -F arch=b64 -F path=/etc/group -F perm=wa -F key=users
+-a always,exit -F arch=b64 -F dir=/etc/sudoers.d -F perm=wa -F key=keys
+-a always,exit -F arch=b64 -F dir=/etc/ssh/sshd_config.d -F perm=wa -F key=door
+EOF
+sudo augenrules --load
+sudo auditctl -l
+
+=== STEP 2  SEARCH ===
+sudo nano /etc/hosts        (add an empty line, save)
+sudo ausearch -k hosts -i
+sudo ausearch -k hosts -i --start today
+sudo aureport
+sudo aureport -au --failed
+sudo aureport -m -i
+sudo aureport -x --start this-week
+
+=== STEP 3  CAGE ===
+sudo aa-status
+sudo apt install apparmor-utils
+sudo aa-complain /usr/bin/man
+sudo aa-enforce /usr/bin/man
+sudo aa-disable /usr/bin/man
+sudo aa-enforce /usr/bin/man
+
+=== STEP 4  TRAIN ===
+sudo mkdir -p /srv/hello
+echo "Buy milk" | sudo tee /srv/hello/notes.txt
+sudo tee /usr/local/bin/hello.sh > /dev/null <<'EOF'
+#!/bin/bash
+read line < /srv/hello/notes.txt
+echo "I read: $line" >> /srv/hello/hello.log
+echo done
+EOF
+sudo chmod 755 /usr/local/bin/hello.sh
+sudo /usr/local/bin/hello.sh
+
+Window 1:
+sudo aa-genprof /usr/local/bin/hello.sh
+Window 2:
+sudo /usr/local/bin/hello.sh
+sudo /usr/local/bin/hello.sh
+Window 1:  S = Scan,  A = Allow (after you understand it),  S = Save,  F = Finish
+
+Look at the cage:
+cat /etc/apparmor.d/usr.local.bin.hello.sh
+
+The bad update:
+echo 'read secret < /etc/shadow' | sudo tee -a /usr/local/bin/hello.sh
+sudo /usr/local/bin/hello.sh
+sudo grep DENIED /var/log/audit/audit.log
+
+The trainer missed a step?
+sudo aa-complain /usr/local/bin/hello.sh
+sudo /usr/local/bin/hello.sh
+sudo aa-logprof
+sudo aa-enforce /usr/local/bin/hello.sh
+
+A first empty profile for a big program (complain mode):
+sudo aa-autodep /usr/sbin/PROGRAM
+More ready profiles:
+sudo apt install apparmor-profiles
+
+Clean up:
+sudo aa-disable /usr/local/bin/hello.sh
+sudo rm -r /srv/hello /usr/local/bin/hello.sh

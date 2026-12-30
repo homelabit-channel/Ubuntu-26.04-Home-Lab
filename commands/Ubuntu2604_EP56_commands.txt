@@ -1,0 +1,93 @@
+Ubuntu 26.04 Home Lab - Episode 56: The gardener
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+hostname -f      must show ubu01.lab.homelabit.local and ubu02.lab.homelabit.local
+If not:   sudo hostnamectl set-hostname ubu02      and in /etc/hosts:  127.0.1.1 ubu02.lab.homelabit.local ubu02
+
+=== STEP 1  HIRE ===
+UBU01:
+sudo apt install puppetserver
+sudo puppet config set server ubu01.lab.homelabit.local --section main
+Less memory: /etc/default/puppetserver    JAVA_ARGS="-Xms512m -Xmx512m ..."
+sudo systemctl enable --now puppetserver
+sudo ufw allow from 192.168.10.0/24 to any port 8140 proto tcp
+UBU02:
+sudo apt install puppet-agent
+sudo puppet config set server ubu01.lab.homelabit.local --section main
+sudo puppet ssl bootstrap
+UBU01:
+sudo puppetserver ca list
+sudo puppetserver ca sign --certname ubu02.lab.homelabit.local
+
+=== STEP 2 TO 4  ALL PLANS ===
+E=/etc/puppet/code/environments/production
+sudo mkdir -p $E/manifests $E/modules/web/{manifests,files} $E/modules/base/manifests
+
+$E/manifests/site.pp
+node 'ubu02.lab.homelabit.local' {
+  include base
+  include web
+  group { 'club': ensure => present }
+  user { 'carl':
+    ensure     => present,
+    gid        => 'club',
+    managehome => true,
+    shell      => '/bin/bash',
+  }
+  exec { 'say hello once':
+    command => '/usr/bin/touch /root/hello',
+    creates => '/root/hello',
+  }
+}
+node 'ubu03.lab.homelabit.local' {
+  include base
+}
+node default { }
+
+$E/modules/base/manifests/init.pp
+class base {
+  file { '/etc/motd':
+    content => "This garden belongs to Puppet: ${facts['networking']['hostname']}\n",
+    mode    => '0644',
+  }
+  package { ['htop', 'tree']: ensure => installed }
+}
+
+$E/modules/web/manifests/init.pp
+class web {
+  package { 'nginx': ensure => installed }
+  file { '/var/www/html/index.html':
+    source  => 'puppet:///modules/web/index.html',
+    require => Package['nginx'],
+  }
+  service { 'nginx':
+    ensure    => running,
+    enable    => true,
+    subscribe => File['/var/www/html/index.html'],
+  }
+}
+
+echo '<h1>The gardener was here</h1>' | sudo tee $E/modules/web/files/index.html
+puppet parser validate $E/manifests/site.pp $E/modules/web/manifests/init.pp $E/modules/base/manifests/init.pp
+
+UBU02:
+sudo puppet agent -t --noop
+sudo puppet agent -t
+echo bad | sudo tee /etc/motd
+sudo puppet agent -t
+sudo systemctl enable --now puppet        (every 30 minutes)
+
+Facts:
+sudo facter os.release.major
+sudo facter networking.ip
+sudo mkdir -p /etc/facter/facts.d && echo "room=cellar" | sudo tee /etc/facter/facts.d/room.txt
+sudo facter room
+
+A decision with a fact:
+$web = $facts['os']['family'] ? { 'Debian' => 'apache2', 'RedHat' => 'httpd' }
+package { $web: ensure => installed }
+
+Say goodbye to Carl:   user { 'carl': ensure => absent, managehome => true }
+OpenVox, the version of the community: https://voxpupuli.org/openvox/

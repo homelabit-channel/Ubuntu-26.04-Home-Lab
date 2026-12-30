@@ -1,0 +1,61 @@
+Ubuntu 26.04 Home Lab - Episode 08: A real desktop
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+We work on UBU02 (192.168.10.161). UBU01 stays without a desktop.
+
+=== PROXMOX ===
+UBU02 > Hardware > Memory: 8192 MB
+UBU02 > Hardware > Display: VirtIO-GPU
+Take a snapshot now.
+
+=== STEP 2  INSTALL (choose ONE) ===
+sudo apt update
+GNOME      sudo apt install ubuntu-desktop
+KDE        sudo apt install kubuntu-desktop
+Xfce       sudo apt install xubuntu-desktop
+Cinnamon   sudo apt install task-cinnamon-desktop
+MATE       sudo apt install task-mate-desktop
+Budgie     sudo apt install ubuntu-budgie-desktop
+LXQt       sudo apt install lubuntu-desktop
+
+sudo reboot
+
+=== STEP 3  WINDOWS REMOTE DESKTOP (needs GNOME) ===
+sudo apt install gnome-remote-desktop
+
+Certificate:
+sudo mkdir -p /var/lib/gnome-remote-desktop/.local/share/gnome-remote-desktop
+sudo openssl req -new -x509 -nodes -newkey rsa:4096 -days 3650 -subj "/CN=ubu02.homelabit.local" -keyout /var/lib/gnome-remote-desktop/.local/share/gnome-remote-desktop/tls.key -out /var/lib/gnome-remote-desktop/.local/share/gnome-remote-desktop/tls.crt
+sudo chown -R gnome-remote-desktop:gnome-remote-desktop /var/lib/gnome-remote-desktop/.local
+sudo grdctl --system rdp set-tls-key /var/lib/gnome-remote-desktop/.local/share/gnome-remote-desktop/tls.key
+sudo grdctl --system rdp set-tls-cert /var/lib/gnome-remote-desktop/.local/share/gnome-remote-desktop/tls.crt
+
+User and password for the first door (it asks you):
+sudo grdctl --system rdp set-credentials
+sudo grdctl --system rdp enable
+sudo systemctl enable --now gnome-remote-desktop
+sudo systemctl restart gnome-remote-desktop
+sudo grdctl --system status
+
+On Windows 11: Remote Desktop Connection, computer 192.168.10.161
+
+=== STEP 4  VNC AND BROWSER (needs Xfce, MATE or Cinnamon) ===
+Go back to the snapshot and install Xfce first.
+
+sudo apt install tigervnc-standalone-server
+vncpasswd
+tigervncserver -localhost yes -geometry 1600x900 -xstartup /usr/bin/startxfce4 :1
+
+sudo apt install novnc python3-websockify
+websockify --web=/usr/share/novnc 127.0.0.1:6080 localhost:5901
+
+On your own computer:
+ssh -L 6080:127.0.0.1:6080 ubu02
+Browser:  http://localhost:6080/vnc.html
+
+Stop it:
+tigervncserver -kill :1
+
+=== END ===
+Proxmox: UBU02 > Snapshots > Rollback. Season 2 needs UBU02 without a desktop.

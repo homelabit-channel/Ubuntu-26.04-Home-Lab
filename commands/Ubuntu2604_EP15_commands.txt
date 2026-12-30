@@ -1,0 +1,120 @@
+Ubuntu 26.04 Home Lab - Episode 15: Twice is better
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  TWIN ===
+UBU01: the key
+sudo sh -c "tsig-keygen lab-key > /etc/bind/lab.key"
+sudo chown root:bind /etc/bind/lab.key
+sudo chmod 640 /etc/bind/lab.key
+
+UBU01: /etc/bind/named.conf.options
+  first line of the file:         include "/etc/bind/lab.key";
+  change inside of options { }:   allow-transfer { key lab-key; };
+
+UBU01: /etc/bind/named.conf.local, one more line in BOTH zones:
+  also-notify { 192.168.10.161; };
+
+UBU01: /etc/bind/db.lab and db.192.168.10, add a second NS line and make the serial bigger:
+@     IN NS    ubu02.lab.homelabit.local.
+
+sudo named-checkconf && sudo systemctl restart named
+
+UBU02: install, gate, key
+sudo apt install bind9 bind9-utils bind9-dnsutils
+sudo ufw allow from 192.168.10.0/24 to any port 53
+Copy the key: show it on UBU01 with  sudo cat /etc/bind/lab.key
+and paste it on UBU02 into  sudo nano /etc/bind/lab.key
+sudo chown root:bind /etc/bind/lab.key
+sudo chmod 640 /etc/bind/lab.key
+
+sudo tee /etc/bind/named.conf.options > /dev/null <<'EOF'
+include "/etc/bind/lab.key";
+acl lab { localhost; 192.168.10.0/24; 10.10.10.0/24; };
+options {
+  directory "/var/cache/bind";
+  allow-query { lab; };
+  recursion yes;
+  allow-transfer { none; };
+  dnssec-validation auto;
+  listen-on { any; };
+  listen-on-v6 { any; };
+};
+EOF
+
+sudo tee /etc/bind/named.conf.local > /dev/null <<'EOF'
+zone "lab.homelabit.local" {
+  type secondary;
+  primaries { 192.168.10.160 key lab-key; };
+  file "/var/cache/bind/db.lab";
+};
+zone "10.168.192.in-addr.arpa" {
+  type secondary;
+  primaries { 192.168.10.160 key lab-key; };
+  file "/var/cache/bind/db.192.168.10";
+};
+EOF
+sudo named-checkconf && sudo systemctl restart named
+dig @192.168.10.161 web.lab.homelabit.local +short
+sudo journalctl -u named -n 30
+
+Both servers, /etc/netplan/99-home.yaml:
+  search: [lab.homelabit.local]
+  addresses: [192.168.10.160, 192.168.10.161]
+Proxmox console:  sudo netplan try
+
+Test:
+sudo systemctl stop named        (UBU01)
+resolvectl query web             (UBU01 or UBU02)
+sudo systemctl start named       (UBU01)
+
+Do you use the forward zone for DC01 (Episode 14)? UBU02 needs the same lines.
+
+=== STEP 2  MAIL (only for a REAL domain, example.com) ===
+@       IN MX  10 mail.example.com.
+@       IN TXT "v=spf1 mx -all"
+_dmarc  IN TXT "v=DMARC1; p=none; rua=mailto:post@example.com"
+A domain that never sends mail:
+@       IN TXT "v=spf1 -all"
+_dmarc  IN TXT "v=DMARC1; p=reject"
+Look at others:
+dig +short MX  ubuntu.com
+dig +short TXT ubuntu.com
+dig +short TXT _dmarc.ubuntu.com
+
+=== STEP 3  SECRET (UBU01, certificate from Episode 10) ===
+sudo install -o root -g bind -m 644 ~/ca/ubu01.crt /etc/bind/ubu01.crt
+sudo install -o root -g bind -m 640 ~/ca/ubu01.key /etc/bind/ubu01.key
+
+/etc/bind/named.conf.options: this block before options { }
+tls lab-tls {
+  cert-file "/etc/bind/ubu01.crt";
+  key-file "/etc/bind/ubu01.key";
+};
+and this line inside of options { }
+  listen-on port 443 tls lab-tls http default { any; };
+
+sudo named-checkconf && sudo systemctl restart named
+sudo ufw allow from 192.168.10.0/24 to any port 443
+dig +https @192.168.10.160 web.lab.homelabit.local
+
+=== STEP 4  CLIENT ===
+The client must trust ca.crt, see Episode 10.
+Windows 11: Settings > Network > Ethernet or Wi-Fi > DNS server assignment > Edit > Manual
+  Preferred DNS: 192.168.10.160    DNS over HTTPS: On (manual template)
+  Template: https://192.168.10.160/dns-query
+Firefox: Settings > Privacy and Security > DNS over HTTPS > Max Protection > Custom
+  https://192.168.10.160/dns-query
+Ubuntu, for all programs:
+sudo apt install dnscrypt-proxy
+Make a "stamp" for your server on https://dnscrypt.info/stamps/
+  Protocol DNS-over-HTTPS, IP 192.168.10.160, host ubu01.homelabit.local, path /dns-query
+/etc/dnscrypt-proxy/dnscrypt-proxy.toml
+  server_names = ['ubu01']
+  comment out the block [sources] and add at the end:
+  [static]
+    [static.'ubu01']
+    stamp = 'sdns://...'
+sudo systemctl restart dnscrypt-proxy
+netplan of this client:  addresses: [127.0.2.1]

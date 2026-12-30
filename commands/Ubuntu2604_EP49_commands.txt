@@ -1,0 +1,122 @@
+Ubuntu 26.04 Home Lab - Episode 49: The control room
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  ASK ===
+UBU01 and UBU02:
+sudo apt install prometheus-node-exporter
+curl -s localhost:9100/metrics | grep ^node_load1
+UBU02:
+sudo ufw allow from 192.168.10.160 to any port 9100 proto tcp
+UBU01:
+sudo apt install prometheus apache2-utils
+sudo ufw allow from 192.168.10.0/24 to any port 9090 proto tcp
+
+/etc/prometheus/prometheus.yml  (complete, with everything from this episode)
+global:
+  scrape_interval: 15s
+rule_files: [ "rules.yml" ]
+alerting:
+  alertmanagers:
+  - static_configs: [ { targets: ["localhost:9093"] } ]
+scrape_configs:
+- job_name: prometheus
+  scheme: https
+  basic_auth: { username: boss, password_file: /etc/prometheus/boss.txt }
+  tls_config: { ca_file: /etc/prometheus/ca.crt, server_name: ubu01.lab.homelabit.local }
+  static_configs: [ { targets: ["localhost:9090"] } ]
+- job_name: linux
+  static_configs: [ { targets: ["ubu01:9100", "ubu02:9100"] } ]
+- job_name: windows
+  static_configs: [ { targets: ["dc01.homelabit.local:9182"] } ]
+- job_name: web
+  metrics_path: /probe
+  params: { module: [http_2xx] }
+  static_configs: [ { targets: ["https://www.lab.homelabit.local"] } ]
+  relabel_configs:
+  - { source_labels: [__address__], target_label: __param_target }
+  - { source_labels: [__param_target], target_label: instance }
+  - { target_label: __address__, replacement: "localhost:9115" }
+
+The lock:
+sudo cp /etc/ssl/lab/lab.crt /etc/ssl/lab/lab.key /etc/ssl/lab/ca.crt /etc/prometheus/
+echo "LONG-PASSWORD" | sudo tee /etc/prometheus/boss.txt > /dev/null
+sudo chown prometheus: /etc/prometheus/lab.key /etc/prometheus/boss.txt
+sudo chmod 600 /etc/prometheus/lab.key /etc/prometheus/boss.txt
+htpasswd -nB boss          (copy the part after the : )
+/etc/prometheus/web.yml
+tls_server_config:
+  cert_file: /etc/prometheus/lab.crt
+  key_file: /etc/prometheus/lab.key
+basic_auth_users:
+  boss: '$2y$05$...'
+/etc/default/prometheus
+ARGS="--web.config.file=/etc/prometheus/web.yml --storage.tsdb.retention.time=90d"
+
+promtool check config /etc/prometheus/prometheus.yml        (after rules.yml from step 4)
+promtool check web-config /etc/prometheus/web.yml
+sudo systemctl restart prometheus
+Browser: https://ubu01.lab.homelabit.local:9090      Status, Targets
+
+=== STEP 2  PAINT ===
+sudo mkdir -p /etc/apt/keyrings
+wget -qO- https://apt.grafana.com/gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/grafana.gpg
+echo "deb [signed-by=/etc/apt/keyrings/grafana.gpg] https://apt.grafana.com stable main" | sudo tee /etc/apt/sources.list.d/grafana.list
+sudo apt update && sudo apt install grafana
+sudo systemctl enable --now grafana-server
+sudo ufw allow from 192.168.10.0/24 to any port 3000 proto tcp
+Browser: http://192.168.10.160:3000   admin / admin, then a new password
+Connections, Data sources, Prometheus: https://ubu01.lab.homelabit.local:9090, Basic auth boss, CA certificate: paste ca.crt
+Dashboards, New, Import: 1860
+HTTPS for Grafana: put Nginx in front (Episode 31).
+
+=== STEP 3  MORE ===
+Windows, in PowerShell as administrator. The MSI: https://github.com/prometheus-community/windows_exporter/releases
+msiexec /i windows_exporter-VERSION-amd64.msi ADDLOCAL=FirewallException REMOTE_ADDR=192.168.10.160
+From outside:
+sudo apt install prometheus-blackbox-exporter
+sudo cp ca.crt /usr/local/share/ca-certificates/homelab.crt && sudo update-ca-certificates && sudo systemctl restart prometheus-blackbox-exporter
+curl "http://localhost:9115/probe?module=http_2xx&target=https://www.lab.homelabit.local" | grep probe_success
+
+=== STEP 4  ALARM ===
+sudo apt install prometheus-alertmanager
+/etc/prometheus/rules.yml
+groups:
+- name: lab
+  rules:
+  - alert: ServerDown
+    expr: up == 0
+    for: 1m
+    annotations: { summary: "{{ $labels.instance }} does not answer" }
+  - alert: DiskFull
+    expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.10
+    for: 5m
+    annotations: { summary: "{{ $labels.instance }}: less than 10 % free" }
+  - alert: PageDown
+    expr: probe_success == 0
+    for: 1m
+    annotations: { summary: "{{ $labels.instance }} is not reachable" }
+  - alert: CertificateEnds
+    expr: probe_ssl_earliest_cert_expiry - time() < 14 * 86400
+    for: 1h
+    annotations: { summary: "{{ $labels.instance }}: the certificate ends in less than 14 days" }
+
+/etc/prometheus/alertmanager.yml
+global:
+  smtp_smarthost: "mail.lab.homelabit.local:587"
+  smtp_from: "alarm@lab.homelabit.local"
+  smtp_auth_username: "anna"
+  smtp_auth_password_file: /etc/prometheus/mail.txt
+route:
+  receiver: mail
+  group_by: [alertname]
+  repeat_interval: 4h
+receivers:
+- name: mail
+  email_configs: [ { to: "anna@lab.homelabit.local", send_resolved: true } ]
+
+amtool check-config /etc/prometheus/alertmanager.yml
+sudo systemctl restart prometheus-alertmanager prometheus
+amtool --alertmanager.url=http://localhost:9093 alert
+Port 9093 has no password: do not open it in the firewall.

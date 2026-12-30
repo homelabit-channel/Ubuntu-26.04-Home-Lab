@@ -1,0 +1,93 @@
+Ubuntu 26.04 Home Lab - Episode 36: The short memory
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  FAST (UBU01) ===
+sudo apt install valkey
+valkey-cli ping
+valkey-cli set salt "2 kg"
+valkey-cli get salt
+valkey-cli set weather "sunny" ex 60
+valkey-cli ttl weather
+valkey-benchmark -t set,get -n 100000 -q
+
+=== STEP 2  TYPES ===
+valkey-cli
+incr visitors
+lpush jobs "mail anna"        rpop jobs
+hset user:1 name Anna city Hue        hgetall user:1
+zadd game 950 ben 990 anna        zrevrange game 0 2 withscores
+
+/etc/valkey/valkey.conf on all three servers (sudo apt install valkey valkey-sentinel):
+bind 0.0.0.0
+requirepass LONG-PASSWORD
+primaryauth LONG-PASSWORD
+appendonly yes
+maxmemory 256mb
+maxmemory-policy allkeys-lru
+Change the old bind line, do not write a second one.
+
+sudo systemctl restart valkey
+sudo ufw allow from 192.168.10.0/24 to any port 6379,26379 proto tcp
+
+=== STEP 3  TWIN (UBU02 AND UBU03) ===
+One more line in valkey.conf:
+replicaof 192.168.10.160 6379
+sudo systemctl restart valkey
+
+export VALKEYCLI_AUTH=LONG-PASSWORD
+valkey-cli info replication
+
+=== STEP 4  GUARD (ALL THREE) ===
+/etc/valkey/sentinel.conf     (sudo cp the original to sentinel.conf.old first)
+port 26379
+bind 0.0.0.0
+dir /var/lib/valkey
+requirepass LONG-PASSWORD
+sentinel sentinel-pass LONG-PASSWORD
+sentinel monitor lab 192.168.10.160 6379 2
+sentinel auth-pass lab LONG-PASSWORD
+sentinel down-after-milliseconds lab 5000
+sentinel failover-timeout lab 30000
+
+The guard writes into this file, so it must belong to him:
+sudo chown valkey: /etc/valkey/sentinel.conf /etc/valkey/valkey.conf
+sudo systemctl restart valkey-sentinel
+valkey-cli -p 26379 sentinel ckquorum lab
+
+UBU01:  sudo systemctl stop valkey valkey-sentinel
+UBU02:  valkey-cli -p 26379 sentinel get-primary-addr-by-name lab
+
+=== EXTRA  WITH A LOCK (TLS) ===
+port 0
+tls-port 6379
+tls-cert-file /etc/valkey/lab.crt
+tls-key-file  /etc/valkey/lab.key
+tls-ca-cert-file /etc/valkey/ca.crt
+tls-auth-clients no
+tls-replication yes
+valkey-cli --tls --cacert /etc/ssl/lab/ca.crt -h ubu01.lab.homelabit.local ping
+
+=== EXTRA  PROGRAMS ===
+Python (sudo apt install python3-redis):
+from redis.sentinel import Sentinel
+s = Sentinel([('192.168.10.160',26379),('192.168.10.161',26379),('192.168.10.162',26379)],
+             sentinel_kwargs={'password':'LONG-PASSWORD'}, password='LONG-PASSWORD')
+boss = s.master_for('lab')
+boss.set('salt', '3 kg')
+print(boss.get('salt'))
+
+PHP (sudo apt install php-redis):
+<?php $r = new Redis(); $r->connect('192.168.10.160', 6379); $r->auth('LONG-PASSWORD');
+$r->incr('visitors'); echo $r->get('visitors');
+
+Node.js (npm install redis):
+import { createClient } from 'redis';
+const c = await createClient({ url: 'redis://:LONG-PASSWORD@192.168.10.160:6379' }).connect();
+await c.set('salt', '3 kg'); console.log(await c.get('salt')); await c.quit();
+
+=== EXTRA  WORDPRESS ===
+sudo apt install php-redis && sudo systemctl restart php8.5-fpm
+In wp-config.php:   define('WP_REDIS_HOST', '127.0.0.1');   define('WP_REDIS_PASSWORD', 'LONG-PASSWORD');
+Then install the plugin "Redis Object Cache" and click Enable.

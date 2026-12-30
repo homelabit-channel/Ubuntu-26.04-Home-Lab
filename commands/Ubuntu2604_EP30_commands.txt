@@ -1,0 +1,100 @@
+Ubuntu 26.04 Home Lab - Episode 30: The fast waiter
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+Start: snapshot "clean-web" without Apache, or: sudo systemctl disable --now apache2
+
+=== STEP 1  INSTALL ===
+sudo apt install nginx
+sudo ufw allow from 192.168.10.0/24 to any port 80,443 proto tcp
+curl http://192.168.10.160
+
+=== STEP 2  SITES ===
+/etc/nginx/sites-available/www
+server {
+  listen 80;
+  server_name www.lab.homelabit.local family.lab.homelabit.local;
+  return 301 https://$host$request_uri;
+}
+server {
+  listen 443 ssl;
+  http2 on;
+  server_name www.lab.homelabit.local;
+  root /var/www/www;
+  index index.html index.php;
+  ssl_certificate     /etc/ssl/lab/lab.crt;
+  ssl_certificate_key /etc/ssl/lab/lab.key;
+
+  gzip on;
+  gzip_types text/css application/javascript application/json image/svg+xml;
+
+  location / { try_files $uri $uri/ =404; }
+  location ~* \.(jpg|png|woff2|css|js)$ { expires 7d; }
+
+  location ~ \.php$ {
+    include snippets/fastcgi-php.conf;
+    fastcgi_pass unix:/run/php/php8.5-fpm.sock;
+  }
+  location /private/ {
+    auth_basic "Private";
+    auth_basic_user_file /etc/nginx/users;
+  }
+}
+
+sudo mkdir -p /var/www/www/private
+echo "<h1>Hello from Nginx</h1>" | sudo tee /var/www/www/index.html
+cd /etc/nginx/sites-enabled
+sudo ln -s ../sites-available/www .
+sudo rm default
+sudo nginx -t && sudo systemctl reload nginx
+
+=== STEP 3  PHP ===
+sudo apt install php-fpm
+sudo systemctl reload nginx
+
+=== STEP 4  LOGIN ===
+sudo apt install apache2-utils
+sudo htpasswd -B -c /etc/nginx/users anna
+sudo nginx -t && sudo systemctl reload nginx
+
+1000 requests, 50 at the same time:
+ab -n 1000 -c 50 https://www.lab.homelabit.local/
+
+=== EXTRA  WORDPRESS WITH NGINX ===
+In the block of the blog:
+  root /var/www/blog;
+  index index.php;
+  client_max_body_size 64M;
+  location / { try_files $uri $uri/ /index.php?$args; }
+  location ~ \.php$ { include snippets/fastcgi-php.conf; fastcgi_pass unix:/run/php/php8.5-fpm.sock; }
+  location ~ /\. { deny all; }
+
+=== EXTRA  LINUX ACCOUNTS (PAM) ===
+sudo apt install libnginx-mod-http-auth-pam
+/etc/pam.d/nginx:
+  auth    include common-auth
+  account include common-account
+sudo usermod -aG shadow www-data
+In a location:   auth_pam "Private";   auth_pam_service_name "nginx";
+
+=== EXTRA  LOGIN WITH LDAP OR KERBEROS ===
+Kerberos: sudo apt install libnginx-mod-http-auth-spnego (if it is in your archive)
+  auth_gss on;  auth_gss_realm HOMELABIT.LOCAL;  auth_gss_keytab /etc/nginx/http.keytab;  auth_gss_service_name HTTP;
+
+=== EXTRA  OLD CGI PROGRAMS ===
+sudo apt install fcgiwrap
+location /cgi-bin/ {
+  gzip off;
+  root /usr/lib;
+  include fastcgi_params;
+  fastcgi_param SCRIPT_FILENAME /usr/lib$fastcgi_script_name;
+  fastcgi_pass unix:/run/fcgiwrap.socket;
+}
+
+=== EXTRA  A PAGE FOR EACH USER ===
+location ~ ^/~(.+?)(/.*)?$ {
+  alias /home/$1/public_html$2;
+  index index.html;
+}
+chmod 711 $HOME

@@ -1,0 +1,117 @@
+Ubuntu 26.04 Home Lab - Episode 29: Your own blog
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+Start: the web server from Episode 27 (Apache, PHP-FPM, certificate).
+DNS: blog and wiki, both CNAME for ubu01, new serial.
+
+=== STEP 1  DATA ===
+sudo apt install mariadb-server php-mysql php-gd php-curl php-zip php-intl php-xml php-mbstring php-imagick
+sudo mariadb
+CREATE DATABASE blog;
+CREATE USER blog@localhost IDENTIFIED BY 'LONG-PASSWORD';
+GRANT ALL ON blog.* TO blog@localhost;
+EXIT;
+
+=== STEP 2  BLOG ===
+wget https://wordpress.org/latest.tar.gz
+sudo tar xzf latest.tar.gz -C /var/www/
+sudo mv /var/www/wordpress /var/www/blog
+sudo chown -R www-data: /var/www/blog
+
+/etc/apache2/sites-available/blog.conf
+<VirtualHost *:80>
+  ServerName blog.lab.homelabit.local
+  Redirect permanent / https://blog.lab.homelabit.local/
+</VirtualHost>
+<VirtualHost *:443>
+  ServerName blog.lab.homelabit.local
+  DocumentRoot /var/www/blog
+  CustomLog /var/log/apache2/blog.log combined
+  Protocols h2 http/1.1
+  SSLEngine on
+  SSLCertificateFile    /etc/ssl/lab/lab.crt
+  SSLCertificateKeyFile /etc/ssl/lab/lab.key
+  <Directory /var/www/blog>
+    AllowOverride All
+    Options -Indexes +FollowSymLinks
+  </Directory>
+</VirtualHost>
+
+sudo a2enmod rewrite
+sudo a2ensite blog
+sudo apache2ctl configtest && sudo systemctl restart apache2
+Browser: https://blog.lab.homelabit.local
+
+Bigger pictures. At the end of /etc/php/8.5/fpm/pool.d/www.conf:
+php_value[upload_max_filesize] = 64M
+php_value[post_max_size] = 64M
+php_value[memory_limit] = 256M
+sudo systemctl restart php8.5-fpm
+
+Backup: the folder AND the database.
+sudo mkdir -p /srv/backup
+sudo mariadb-dump --single-transaction blog | gzip | sudo tee /srv/backup/blog-$(date +%F).sql.gz > /dev/null
+sudo tar czf /srv/backup/blog-$(date +%F).tar.gz -C /var/www blog
+
+Way back:
+zcat /srv/backup/blog-DATE.sql.gz | sudo mariadb blog
+sudo tar xzf /srv/backup/blog-DATE.tar.gz -C /var/www
+
+=== STEP 3  WIKI ===
+sudo apt install mediawiki
+sudo mariadb
+CREATE DATABASE wiki;
+CREATE USER wiki@localhost IDENTIFIED BY 'ANOTHER-PASSWORD';
+GRANT ALL ON wiki.* TO wiki@localhost;
+EXIT;
+
+The site: copy blog.conf to wiki.conf, change the name to wiki, and use:
+  DocumentRoot /var/lib/mediawiki
+  <Directory /var/lib/mediawiki>
+    Options +FollowSymLinks
+    AllowOverride All
+    Require all granted
+  </Directory>
+sudo a2ensite wiki && sudo systemctl reload apache2
+Setup: https://wiki.lab.homelabit.local/mw-config/
+At the end you get LocalSettings.php. On your laptop:  scp LocalSettings.php ubu01:
+sudo mv LocalSettings.php /etc/mediawiki/
+sudo chown root:www-data /etc/mediawiki/LocalSettings.php
+sudo chmod 640 /etc/mediawiki/LocalSettings.php
+
+=== STEP 4  NUMBERS ===
+sudo apt install goaccess
+sudo goaccess /var/log/apache2/blog.log --log-format=COMBINED -o /var/www/blog/numbers.html
+Every hour, /etc/cron.d/numbers (one line):
+5 * * * * root goaccess /var/log/apache2/blog.log --log-format=COMBINED -o /var/www/blog/numbers.html
+Protect numbers.html with a password (Episode 28).
+
+=== EXTRA  AWSTATS ===
+sudo apt install awstats libgeo-ip-perl
+sudo cp /etc/awstats/awstats.conf /etc/awstats/awstats.blog.conf
+In this file:  LogFile="/var/log/apache2/blog.log"   LogFormat=1   SiteDomain="blog.lab.homelabit.local"
+sudo /usr/lib/cgi-bin/awstats.pl -config=blog -update
+
+=== EXTRA  PIWIGO (GALLERY) ===
+The same recipe: a database "gallery", then
+wget -O piwigo.zip "https://piwigo.org/download/dlcounter.php?code=latest"
+sudo apt install unzip && sudo unzip piwigo.zip -d /var/www/
+sudo chown -R www-data: /var/www/piwigo
+A site "gallery" with DocumentRoot /var/www/piwigo, then the setup in the browser.
+
+=== EXTRA  WIKI.JS ===
+sudo apt install nodejs
+sudo useradd --system --home /srv/wikijs --create-home wikijs
+cd /srv/wikijs
+sudo -u wikijs wget https://github.com/requarks/wiki/releases/latest/download/wiki-js.tar.gz
+sudo -u wikijs tar xzf wiki-js.tar.gz && sudo -u wikijs cp config.sample.yml config.yml
+Edit config.yml (database type, name, user, password), start with:  sudo -u wikijs node server
+It listens on port 3000. Put a reception in front of it (Episode 31).
+
+=== EXTRA  PHPMYADMIN ===
+sudo apt install phpmyadmin      (web server: none of them, dbconfig: yes)
+sudo ln -s ../../phpmyadmin/apache.conf /etc/apache2/conf-available/phpmyadmin.conf
+sudo a2enconf phpmyadmin && sudo systemctl reload apache2
+Browser: https://blog.lab.homelabit.local/phpmyadmin     Only in the lab, never on the internet.

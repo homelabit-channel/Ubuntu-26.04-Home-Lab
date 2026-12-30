@@ -1,0 +1,86 @@
+Ubuntu 26.04 Home Lab - Episode 52: The diary of numbers
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  DIARY (UBU01) ===
+sudo apt install influxdb influxdb-client
+influx
+CREATE DATABASE home
+USE home
+INSERT room,name=kitchen temp=23.5
+INSERT room,name=cellar temp=17.2,hum=60
+SELECT * FROM room
+SHOW TAG KEYS
+SHOW FIELD KEYS
+precision rfc3339          (then the time is easy to read)
+
+=== STEP 2  RULES ===
+influx
+CREATE USER boss WITH PASSWORD 'LONG-ONE' WITH ALL PRIVILEGES
+CREATE DATABASE lab WITH DURATION 30d REPLICATION 1 NAME month
+CREATE USER telegraf WITH PASSWORD 'OTHER-ONE'
+GRANT WRITE ON lab TO telegraf
+CREATE USER grafana WITH PASSWORD 'THIRD-ONE'
+GRANT READ ON lab TO grafana
+
+sudo install -o influxdb -m 644 /etc/ssl/lab/lab.crt /etc/influxdb/lab.crt
+sudo install -o influxdb -m 600 /etc/ssl/lab/lab.key /etc/influxdb/lab.key
+/etc/influxdb/influxdb.conf, in the part [http]
+  auth-enabled = true
+  https-enabled = true
+  https-certificate = "/etc/influxdb/lab.crt"
+  https-private-key = "/etc/influxdb/lab.key"
+sudo systemctl restart influxdb
+sudo ufw allow from 192.168.10.0/24 to any port 8086 proto tcp
+influx -ssl -host ubu01.lab.homelabit.local -username boss -password ""
+
+A second book, one number per hour for 5 years:
+CREATE RETENTION POLICY years ON lab DURATION 260w REPLICATION 1
+CREATE CONTINUOUS QUERY cpu_hour ON lab BEGIN SELECT mean(usage_idle) AS usage_idle INTO lab.years.cpu FROM lab.month.cpu GROUP BY time(1h), * END
+SHOW RETENTION POLICIES ON lab
+
+=== STEP 3  TELEGRAF (UBU02) ===
+The store of InfluxData. Key and line: https://docs.influxdata.com/telegraf/v1/install/
+sudo apt update && sudo apt install telegraf
+The machine must trust our office (Episode 10).
+/etc/telegraf/telegraf.d/lab.conf
+[[inputs.mem]]
+[[inputs.net]]
+[[inputs.http_response]]
+  urls = ["https://www.lab.homelabit.local"]
+[[outputs.influxdb]]
+  urls = ["https://ubu01.lab.homelabit.local:8086"]
+  database = "lab"
+  skip_database_creation = true
+  username = "telegraf"
+  password = "OTHER-ONE"
+(Is an input already active in telegraf.conf? Then leave it out here, or you get it two times.)
+sudo chown root:telegraf /etc/telegraf/telegraf.d/lab.conf && sudo chmod 640 /etc/telegraf/telegraf.d/lab.conf
+telegraf --test --config-directory /etc/telegraf/telegraf.d
+sudo systemctl restart telegraf
+
+By hand, with curl:
+curl -XPOST "https://ubu01.lab.homelabit.local:8086/write?db=lab" -u telegraf --data-binary "room,name=kitchen temp=23.5"
+
+Sensors over MQTT:
+[[inputs.mqtt_consumer]]
+  servers = ["tcp://192.168.10.160:1883"]
+  topics = ["home/+/temperature"]
+  data_format = "value"
+  data_type = "float"
+
+=== STEP 4  PAINT ===
+SELECT mean(temp) FROM room WHERE time > now() - 1d GROUP BY time(1h) fill(none)
+SELECT max(temp) FROM room
+SELECT last(temp) FROM room
+Grafana: Data sources, InfluxDB, language InfluxQL, https://ubu01.lab.homelabit.local:8086, database lab, user grafana
+
+Backup, while it is running:
+sudo influxd backup -portable -db lab /srv/backup/influx
+Way back with a new name:
+sudo influxd restore -portable -db lab -newdb lab_old /srv/backup/influx
+
+How hot is the processor? Every minute, with cron:
+* * * * * root T=$(cat /sys/class/thermal/thermal_zone0/temp) && curl -s -XPOST "https://ubu01.lab.homelabit.local:8086/write?db=lab" -u telegraf:OTHER-ONE --data-binary "cpu_temp,host=ubu02 value=$((T/1000))"
+(A virtual machine often has no sensor. Then this file is missing.)

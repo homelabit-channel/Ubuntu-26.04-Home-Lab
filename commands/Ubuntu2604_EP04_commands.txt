@@ -1,0 +1,64 @@
+Ubuntu 26.04 Home Lab - Episode 04: Safe login
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  CLOCK (on UBU01) ===
+timedatectl
+chronyc sources
+
+UBU01 gives the time to the lab:
+echo "allow 192.168.10.0/24" | sudo tee /etc/chrony/conf.d/home.conf
+sudo systemctl restart chrony
+
+Another Ubuntu machine asks UBU01:
+echo "server 192.168.10.160 iburst prefer" | sudo tee /etc/chrony/sources.d/home.sources
+sudo systemctl restart chrony
+
+Alternative time server: NTPsec. Use Chrony or NTPsec, not both.
+sudo apt install ntpsec
+ntpq -p
+
+=== STEP 2  COPY (on your own computer) ===
+scp test.txt labadmin@192.168.10.160:~/
+scp labadmin@192.168.10.160:~/a.txt .
+scp -r docs labadmin@192.168.10.160:~/
+ssh labadmin@192.168.10.160 uptime
+sftp labadmin@192.168.10.160
+
+=== STEP 3  KEY (on your own computer) ===
+ssh-keygen
+
+Mac and Linux:
+ssh-copy-id labadmin@192.168.10.160
+
+Windows PowerShell (one line):
+type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh labadmin@192.168.10.160 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+
+Test. It must ask for the passphrase of the key:
+ssh labadmin@192.168.10.160
+cat ~/.ssh/authorized_keys
+
+=== STEP 4  LOCK (on UBU01, only when the key works) ===
+Keep this window open!
+
+sudo tee /etc/ssh/sshd_config.d/10-home.conf > /dev/null <<'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+EOF
+sudo sshd -t
+sudo systemctl restart ssh
+
+Open a second window and test:
+ssh labadmin@192.168.10.160
+
+Play the attacker (the answer must be: Permission denied):
+ssh -o PubkeyAuthentication=no labadmin@192.168.10.160
+sudo sshd -T | grep passwordau
+journalctl -u ssh --since today
+who
+
+=== LOCKED OUT? (Proxmox console) ===
+sudo mv /etc/ssh/sshd_config.d/10-home.conf /etc/ssh/sshd_config.d/10-home.conf.off
+sudo systemctl restart ssh

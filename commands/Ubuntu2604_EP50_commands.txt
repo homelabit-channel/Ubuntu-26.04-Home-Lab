@@ -1,0 +1,76 @@
+Ubuntu 26.04 Home Lab - Episode 50: The watchtower
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  TOWER (UBU01) ===
+U=https://repo.zabbix.com/zabbix/8.0/release/ubuntu/pool/main/z/zabbix-release
+wget $U/zabbix-release_latest_8.0+ubuntu26.04_all.deb
+sudo apt install ./zabbix-release_latest_8.0+ubuntu26.04_all.deb && sudo apt update
+apt policy zabbix-server-pgsql        (must be 8.0.x, not rc or beta)
+The address does not work any more? Look here: https://www.zabbix.com/download
+
+sudo apt install postgresql zabbix-server-pgsql zabbix-frontend-php php8.5-pgsql \
+  zabbix-apache-conf zabbix-sql-scripts zabbix-agent2
+sudo -u postgres createuser --pwprompt zabbix
+sudo -u postgres createdb -O zabbix zabbix
+ls /usr/share/zabbix/sql-scripts/postgresql/
+zcat /usr/share/zabbix/sql-scripts/postgresql/server.sql.gz | sudo -u zabbix psql zabbix
+/etc/zabbix/zabbix_server.conf:   DBPassword=LONG-PASSWORD
+sudo systemctl restart zabbix-server zabbix-agent2 apache2
+sudo systemctl enable zabbix-server zabbix-agent2
+sudo ufw allow from 192.168.10.0/24 to any port 80,443,10051 proto tcp
+Browser: http://192.168.10.160/zabbix      Admin / zabbix, then change the password at once.
+HTTPS: use the site from Episode 27.
+
+=== STEP 2  AGENTS ===
+UBU02 (the same store as above):
+sudo apt install zabbix-agent2
+/etc/zabbix/zabbix_agent2.conf
+Server=192.168.10.160
+ServerActive=192.168.10.160
+Hostname=ubu02
+sudo systemctl restart zabbix-agent2
+sudo ufw allow from 192.168.10.160 to any port 10050 proto tcp
+Web page: Data collection, Hosts, Create host: ubu02, template "Linux by Zabbix agent", group "Linux servers", Agent 192.168.10.161
+
+Test from the tower:
+sudo apt install zabbix-get
+zabbix_get -s 192.168.10.161 -k agent.ping
+
+Windows (MSI from https://www.zabbix.com/download_agents):
+msiexec /i zabbix_agent2.msi /qn SERVER=192.168.10.160 SERVERACTIVE=192.168.10.160 HOSTNAME=dc01
+Template "Windows by Zabbix agent".
+
+Your own number, /etc/zabbix/zabbix_agent2.d/lab.conf on UBU02:
+UserParameter=backup.age,/usr/local/bin/backup-age
+/usr/local/bin/backup-age (chmod 755):
+#!/bin/bash
+F=$(ls -t /srv/backup/*.gz 2>/dev/null | head -1)
+[ -n "$F" ] && echo $(( $(date +%s) - $(stat -c %Y "$F") )) || echo 999999
+The user zabbix must be able to read the folder.
+zabbix_agent2 -t backup.age
+Web page: item with key backup.age, type "Zabbix agent", numeric, unit s. Trigger: last(/ubu02/backup.age)>86400
+
+=== STEP 3  ALARM ===
+1  Alerts, Media types, Email: mail.lab.homelabit.local, 587, STARTTLS, user and password. Click Test.
+2  Users, your user, Media: your address.
+3  Alerts, Actions, Trigger actions: switch on "Report problems to Zabbix administrators".
+4  UBU02: sudo systemctl stop zabbix-agent2
+
+=== STEP 4  PROXY (UBU03, the same store) ===
+sudo apt install zabbix-proxy-sqlite3
+sudo mkdir -p /var/lib/zabbix && sudo chown zabbix: /var/lib/zabbix
+openssl rand -hex 32 | sudo tee /etc/zabbix/proxy.psk
+sudo chown zabbix: /etc/zabbix/proxy.psk && sudo chmod 400 /etc/zabbix/proxy.psk
+/etc/zabbix/zabbix_proxy.conf
+Server=192.168.10.160
+Hostname=second-site
+DBName=/var/lib/zabbix/proxy.db
+TLSConnect=psk
+TLSPSKIdentity=second-site
+TLSPSKFile=/etc/zabbix/proxy.psk
+sudo systemctl enable --now zabbix-proxy
+Web page: Administration, Proxies, Create proxy: second-site, active, Encryption: PSK, identity second-site, paste the key.
+Then the host ubu02: Monitored by proxy. In the agent file on UBU02, use the address of the proxy (192.168.10.162).
+Logs: /var/log/zabbix/

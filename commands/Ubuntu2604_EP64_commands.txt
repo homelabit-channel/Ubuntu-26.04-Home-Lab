@@ -1,0 +1,104 @@
+Ubuntu 26.04 Home Lab - Episode 64: A brain at home
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  BRAIN ===
+curl -fsSL https://ollama.com/install.sh -o install.sh
+less install.sh
+sh install.sh
+ollama run gemma3:1b          (small, good for a processor. Leave with /bye)
+The models: https://ollama.com/library      Fast enough? Then try:  ollama run gemma3
+ollama list
+ollama ps
+ollama rm NAME
+ollama stop NAME
+curl http://localhost:11434/api/generate -d '{"model":"gemma3:1b","prompt":"Why is the sky blue? One sentence.","stream":false}'
+Port 11434 has no password. Leave it on 127.0.0.1.
+The models are big. Another disk:  sudo systemctl edit ollama
+[Service]
+Environment="OLLAMA_MODELS=/srv/models"
+(sudo mkdir /srv/models && sudo chown ollama: /srv/models && sudo systemctl restart ollama)
+
+=== STEP 2  CHAT ===
+podman run -d --name chat --network host -v chat:/app/backend/data \
+  -e OLLAMA_BASE_URL=http://127.0.0.1:11434 -e HOST=127.0.0.1 -e PORT=8081 \
+  ghcr.io/open-webui/open-webui:main
+podman logs -f chat           (the first start needs some minutes)
+(PORT=8081, because 8080 is maybe used by another episode. Without this line it is 8080.)
+DNS: chat CNAME ubu01. Nginx: copy the site "code" from Episode 63, with the name chat and the port 8081. Add:
+  client_max_body_size 200M;
+  proxy_read_timeout 600s;      (important without a card: answers can take minutes)
+Browser: https://chat.lab.homelabit.local      The first person who registers is the boss.
+Start with the server: a Quadlet file, Episode 44.
+Documents: Workspace, Knowledge, or the plus next to the text field.
+
+=== STEP 3  MUSCLE (A MAC WITH M CHIP, OR A GAMING PC) ===
+Example: the Mac has the address 192.168.10.30 (give it a fixed address in your router).
+On the Mac: install the app from https://ollama.com/download , then in the Terminal:
+ollama pull gemma3
+launchctl setenv OLLAMA_HOST "0.0.0.0:11434"
+Quit the Ollama app (in the menu bar), and start it again. macOS asks about incoming connections: Allow.
+Close the window again (on the road, or when you do not need it), then restart the app:
+launchctl unsetenv OLLAMA_HOST
+(After a restart of the Mac, the setenv line is gone. Type it again.)
+Windows: Ollama, Settings, "Expose Ollama to the network".
+
+On UBU01:
+curl http://192.168.10.30:11434/api/tags
+Browser, as the boss: Admin Panel, Settings, Connections, Ollama, plus:  http://192.168.10.30:11434   Save.
+On the Mac:
+ollama ps                     100% GPU
+The port has no password: only at home, never open it in the router.
+
+=== STEP 4  PAINT ===
+The easy way, on a Mac with M chip or on Windows: Comfy Desktop, https://comfy.org/download
+Open Templates, take a simple "text to image", download the missing model, write your sentence, Run.
+A small model (for example Stable Diffusion 1.5) is a good start for 16 GB of memory.
+
+On the server, with an NVIDIA card:
+sudo apt install git python3-venv
+git clone https://github.com/Comfy-Org/ComfyUI && cd ComfyUI
+python3 -m venv room && . room/bin/activate
+pip install torch torchvision torchaudio --extra-index-url https://download.pytorch.org/whl/cu130
+pip install -r requirements.txt
+python main.py
+Without a card (one picture takes very long): use  --index-url https://download.pytorch.org/whl/cpu  for torch, and
+python main.py --cpu
+The right line for torch today: https://pytorch.org/get-started/locally/
+On your laptop: ssh -L 8188:localhost:8188 labadmin@ubu01        Browser: http://localhost:8188
+Templates: the menu shows which model is missing. Models go into ComfyUI/models/...
+Read the licence of every model.
+
+The old page (AUTOMATIC1111), only to know it. It wants Python 3.10:
+https://github.com/AUTOMATIC1111/stable-diffusion-webui
+
+=== EXTRA  ONLY WITH AN NVIDIA CARD ===
+Proxmox: UBU01, Hardware, Add, PCI Device, All Functions, PCI-Express (Episode 41).
+sudo apt install ubuntu-drivers-common
+sudo ubuntu-drivers list --gpgpu
+sudo ubuntu-drivers install --gpgpu
+sudo reboot
+nvidia-smi
+Then install Ollama again (sh install.sh), it finds the card.
+Command not found, but the driver is there? Install nvidia-utils-NUMBER-server with the same number.
+In a virtual machine: Secure Boot off is the easiest way (mokutil --sb-state).
+
+Tools for programmers:
+sudo add-apt-repository multiverse
+sudo apt install cuda-toolkit
+nvcc --version
+NVIDIA HPC SDK: https://developer.nvidia.com/hpc-sdk-downloads
+
+The card in a box:
+Add the store, see https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
+sudo apt install nvidia-container-toolkit
+sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml        (again after every driver update)
+nvidia-ctk cdi list
+podman run --rm --device nvidia.com/gpu=all docker.io/library/ubuntu:26.04 nvidia-smi
+Docker: sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
+        sudo docker run --rm --gpus all ubuntu:26.04 nvidia-smi
+
+=== EXTRA  HOME ASSISTANT ===
+Home Assistant: Settings, Devices and services, Add integration, Ollama. Home Assistant must reach the port 11434:
+open it only for its address, for example with Nginx, a password, and   allow 192.168.10.0/24; deny all;

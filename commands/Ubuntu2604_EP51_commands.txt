@@ -1,0 +1,115 @@
+Ubuntu 26.04 Home Lab - Episode 51: The old guards
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+A way for mails (UBU01):
+sudo apt install postfix bsd-mailx          (Satellite system, relay host: mail.lab.homelabit.local)
+echo test | mail -s test anna@lab.homelabit.local
+
+=== STEP 1  NAGIOS (UBU01) ===
+sudo apt install nagios4 monitoring-plugins
+sudo a2enmod cgid auth_digest authz_groupfile
+sudo systemctl restart apache2
+Browser: http://192.168.10.160/nagios4
+
+A password for the page:
+sudo htdigest /etc/nagios4/htdigest.users Nagios4 nagiosadmin
+In /etc/apache2/conf-enabled/nagios4-cgi.conf, inside of <DirectoryMatch>, replace the line "Require ip ..." with:
+  AuthDigestDomain "Nagios4"
+  AuthDigestProvider file
+  AuthUserFile "/etc/nagios4/htdigest.users"
+  AuthName "Nagios4"
+  AuthType Digest
+  Require valid-user
+/etc/nagios4/cgi.cfg:   use_authentication=1
+sudo systemctl restart apache2 nagios4
+
+/usr/lib/nagios/plugins/check_disk -w 20% -c 10% -p / ; echo $?
+
+=== STEP 2  HOSTS ===
+/etc/nagios4/conf.d/ubu02.cfg
+define host {
+  use        linux-server
+  host_name  ubu02
+  address    192.168.10.161
+}
+define service {
+  use                  generic-service
+  host_name            ubu02
+  service_description  SSH
+  check_command        check_ssh
+}
+define service {
+  use                  generic-service
+  host_name            ubu02
+  service_description  Disk
+  check_command        check_nrpe!check_root
+}
+sudo nagios4 -v /etc/nagios4/nagios.cfg
+sudo systemctl reload nagios4
+
+Inside, with NRPE. UBU01:  sudo apt install nagios-nrpe-plugin
+UBU02:
+sudo apt install nagios-nrpe-server monitoring-plugins
+/etc/nagios/nrpe_local.cfg
+allowed_hosts=127.0.0.1,192.168.10.160
+command[check_root]=/usr/lib/nagios/plugins/check_disk -w 20% -c 10% -p /
+command[check_updates]=/usr/lib/nagios/plugins/check_apt
+sudo systemctl restart nagios-nrpe-server
+sudo ufw allow from 192.168.10.160 to any port 5666 proto tcp
+UBU01: /usr/lib/nagios/plugins/check_nrpe -H 192.168.10.161 -c check_root
+
+=== STEP 3  ALARM ===
+/etc/nagios4/objects/contacts.cfg:   email  anna@lab.homelabit.local
+Change one service (inside of define service):
+  max_check_attempts     4
+  retry_interval         1
+  notification_interval  60
+  notification_period    workhours
+
+/usr/local/lib/check_backup (chmod 755)
+#!/bin/bash
+if find /srv/backup -name "*.gz" -mmin -1500 | grep -q .
+then echo "OK: the backup is fresh";   exit 0
+else echo "CRITICAL: no new backup!";  exit 2
+fi
+
+/etc/nagios4/conf.d/backup.cfg
+define command {
+  command_name  check_backup
+  command_line  /usr/local/lib/check_backup
+}
+define service {
+  use                  generic-service
+  host_name            localhost
+  service_description  Backup
+  check_command        check_backup
+}
+More ready commands: ls /etc/nagios-plugins/config
+
+=== STEP 4  MUNIN ===
+UBU02:
+sudo apt install munin-node
+/etc/munin/munin-node.conf, add:   allow ^192\.168\.10\.160$
+sudo systemctl restart munin-node
+sudo ufw allow from 192.168.10.160 to any port 4949 proto tcp
+UBU01:
+sudo apt install munin
+/etc/munin/munin-conf.d/lab.conf
+[ubu02.lab.homelabit.local]
+    address 192.168.10.161
+    use_node_name yes
+/etc/munin/apache24.conf: change "Require local" (two times) to   Require ip 192.168.10.0/24 127.0.0.1
+sudo systemctl restart apache2
+Wait 10 minutes. Browser: http://192.168.10.160/munin
+Do it now:  sudo -u munin munin-cron
+
+Warnings by mail, in lab.conf:
+contact.anna.command mail -s "Munin: ${var:host}" anna@lab.homelabit.local
+and inside of the server:   df._dev_sda2.warning 80      df._dev_sda2.critical 90
+
+A new picture (UBU02):
+sudo munin-node-configure --suggest
+sudo ln -s /usr/share/munin/plugins/uptime /etc/munin/plugins/
+sudo systemctl restart munin-node

@@ -1,0 +1,67 @@
+Ubuntu 26.04 Home Lab - Episode 43: The lunch box
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  RUN ===
+sudo apt install podman
+podman run -d --name web -p 8080:80 docker.io/library/nginx:1.28
+curl http://localhost:8080
+podman ps -a
+podman logs web
+podman exec -it web bash
+podman rm -f web
+
+Search and look at packages:
+podman search docker.io/nginx
+podman images
+podman rmi NAME
+
+=== STEP 2  RECIPE ===
+mkdir ~/shop && cd ~/shop
+echo "<h1>Fresh mangos!</h1>" > index.html
+Containerfile:
+FROM docker.io/library/nginx:1.28
+COPY index.html /usr/share/nginx/html/
+
+podman build -t shop:1.0 .
+podman run -d --name shop -p 8081:80 shop:1.0
+curl http://localhost:8081
+
+=== STEP 3  DATA ===
+podman volume create data
+podman run -d --name db -e POSTGRES_PASSWORD=LONG-ONE \
+  -v data:/var/lib/postgresql docker.io/library/postgres:18
+podman exec -it db psql -U postgres
+CREATE TABLE fruit (name text); INSERT INTO fruit VALUES ('Mango'); \q
+podman rm -f db         then start it again with the same line
+podman exec db psql -U postgres -c "SELECT * FROM fruit"
+podman volume inspect data
+podman volume export data -o data.tar
+
+A drawer on the NAS over NFS (as root):
+sudo podman volume create --driver local --opt type=nfs --opt o=addr=192.168.10.50,rw \
+  --opt device=:/mnt/tank/boxes nasdata
+
+A network with names:
+podman network create shopnet
+podman run -d --name db  --network shopnet -e POSTGRES_PASSWORD=LONG-ONE -v data:/var/lib/postgresql docker.io/library/postgres:18
+podman run --rm --network shopnet docker.io/library/postgres:18 pg_isready -h db
+
+=== STEP 4  STORE ===
+mkdir ~/certs
+sudo install -o $USER -m 600 /etc/ssl/lab/lab.crt /etc/ssl/lab/lab.key ~/certs/
+podman run -d --name store -p 5000:5000 -v store:/var/lib/registry -v ~/certs:/certs:ro \
+  -e REGISTRY_HTTP_TLS_CERTIFICATE=/certs/lab.crt -e REGISTRY_HTTP_TLS_KEY=/certs/lab.key \
+  docker.io/library/registry:3
+sudo ufw allow from 192.168.10.0/24 to any port 5000 proto tcp
+podman tag shop:1.0 ubu01.lab.homelabit.local:5000/shop:1.0
+podman push ubu01.lab.homelabit.local:5000/shop:1.0
+curl --cacert /etc/ssl/lab/ca.crt https://ubu01.lab.homelabit.local:5000/v2/_catalog
+UBU02 (it must trust our office, Episode 10):
+podman pull ubu01.lab.homelabit.local:5000/shop:1.0
+
+With a password:
+sudo apt install apache2-utils && mkdir ~/auth && htpasswd -Bbn anna LONG-PASSWORD > ~/auth/users
+Add to the run line:  -v ~/auth:/auth:ro -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=Lab -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/users
+podman login ubu01.lab.homelabit.local:5000

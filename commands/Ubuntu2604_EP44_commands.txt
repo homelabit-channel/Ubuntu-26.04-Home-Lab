@@ -1,0 +1,109 @@
+Ubuntu 26.04 Home Lab - Episode 44: The picnic
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+Clean up first: podman rm -f web shop
+
+=== STEP 1  FILE ===
+sudo apt install podman-compose
+mkdir ~/blog && cd ~/blog
+
+compose.yaml
+services:
+  db:
+    image: docker.io/library/mariadb:11.8
+    env_file: .env
+    volumes: [ "db:/var/lib/mysql" ]
+  blog:
+    image: docker.io/library/wordpress:7.2
+    env_file: .env
+    ports: [ "8080:80" ]
+    volumes: [ "files:/var/www/html" ]
+volumes:
+  db:
+  files:
+
+.env          (chmod 600 .env    echo .env >> .gitignore)
+MARIADB_DATABASE=blog
+MARIADB_USER=blog
+MARIADB_PASSWORD=LONG-PASSWORD
+MARIADB_RANDOM_ROOT_PASSWORD=1
+WORDPRESS_DB_HOST=db
+WORDPRESS_DB_NAME=blog
+WORDPRESS_DB_USER=blog
+WORDPRESS_DB_PASSWORD=LONG-PASSWORD
+
+podman compose config
+podman compose up -d
+podman compose ps
+podman compose logs -f
+podman compose down              (down -v also deletes the data!)
+
+=== STEP 2  POD ===
+podman pod create --name lunch -p 8082:80
+podman run -d --pod lunch --name memory docker.io/valkey/valkey:9
+podman run -d --pod lunch --name front docker.io/library/nginx:1.28
+podman pod ps
+podman kube generate lunch > lunch.yaml
+podman pod rm -f lunch
+podman kube play lunch.yaml
+podman kube down lunch.yaml
+
+=== STEP 3  START ===
+mkdir -p ~/.config/containers/systemd
+~/.config/containers/systemd/shop.container
+[Unit]
+Description=Our small shop
+
+[Container]
+Image=docker.io/library/nginx:1.28
+PublishPort=8081:80
+Volume=shop:/usr/share/nginx/html
+AutoUpdate=registry
+
+[Service]
+Restart=always
+MemoryMax=200M
+
+[Install]
+WantedBy=default.target
+
+/usr/libexec/podman/quadlet -dryrun -user
+systemctl --user daemon-reload
+systemctl --user start shop
+systemctl --user status shop
+journalctl --user -u shop
+systemctl --user cat shop
+sudo loginctl enable-linger labadmin
+systemctl --user enable --now podman-auto-update.timer
+
+The old way, only to know it:   podman generate systemd --new --name web
+
+podman run -d --name small --memory 200m --cpus 0.5 docker.io/library/nginx:1.28
+podman stats --no-stream
+
+=== STEP 4  BUILD ===
+sudo apt install buildah gcc libc6-dev
+hello.c
+#include <stdio.h>
+int main() { puts("Hello from a tiny box!"); }
+
+gcc -static -o hello hello.c
+C=$(buildah from scratch)
+buildah copy $C hello /hello
+buildah config --cmd '["/hello"]' $C
+buildah commit $C tiny:1.0
+podman run --rm tiny:1.0
+podman images
+
+Step by step from a normal box:
+C=$(buildah from docker.io/library/ubuntu:26.04)
+buildah run $C -- apt-get update
+buildah run $C -- apt-get install -y nginx-light
+buildah config --cmd '["nginx","-g","daemon off;"]' --port 80 $C
+buildah commit $C mynginx:1.0 && buildah rm $C
+
+=== EXTRA  THE WORD DOCKER ===
+sudo apt install podman-docker
+systemctl --user enable --now podman.socket
+export DOCKER_HOST=unix:///run/user/$(id -u)/podman/podman.sock

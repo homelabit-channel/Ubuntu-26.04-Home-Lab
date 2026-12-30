@@ -1,0 +1,78 @@
+Ubuntu 26.04 Home Lab - Episode 53: The detective
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  SEARCH (UBU01, 6 to 8 GB) ===
+wget -qO- https://artifacts.elastic.co/GPG-KEY-elasticsearch | sudo gpg --dearmor -o /usr/share/keyrings/elastic.gpg
+echo "deb [signed-by=/usr/share/keyrings/elastic.gpg] https://artifacts.elastic.co/packages/9.x/apt stable main" | sudo tee /etc/apt/sources.list.d/elastic.list
+sudo apt update && sudo apt install elasticsearch
+Write down the password of the user elastic!
+printf '%s\n' -Xms2g -Xmx2g | sudo tee /etc/elasticsearch/jvm.options.d/lab.options
+sudo systemctl daemon-reload
+sudo systemctl enable --now elasticsearch
+A new password:  sudo /usr/share/elasticsearch/bin/elasticsearch-reset-password -u elastic
+
+sudo cp /etc/elasticsearch/certs/http_ca.crt ~ && sudo chown $USER ~/http_ca.crt && cd ~
+E="curl -s --cacert http_ca.crt -u elastic:PASSWORD https://localhost:9200"
+$E
+$E/case/_doc -H 'Content-Type: application/json' -d '{"who":"butler", "where":"kitchen", "time":"03:17"}'
+$E/case/_search?q=butler
+$E/_cat/indices?v
+
+=== STEP 2  CLUSTER ===
+Gates between the three (all three):  sudo ufw allow from 192.168.10.0/24 to any port 9200,9300 proto tcp
+UBU01, /etc/elasticsearch/elasticsearch.yml:
+cluster.name: homelab
+node.name: ubu01
+network.host: 0.0.0.0
+(leave the xpack lines and http.host as they are)
+sudo systemctl restart elasticsearch
+sudo /usr/share/elasticsearch/bin/elasticsearch-create-enrollment-token -s node
+UBU02, UBU03 (install the package, do NOT start it):
+sudo /usr/share/elasticsearch/bin/elasticsearch-reconfigure-node --enrollment-token TICKET
+elasticsearch.yml: cluster.name: homelab / node.name: ubu02 / network.host: 0.0.0.0
+sudo systemctl enable --now elasticsearch
+UBU01:  $E/_cluster/health?pretty      $E/_cat/nodes?v
+When all three are there, remove the line cluster.initial_master_nodes on UBU01.
+
+=== STEP 3  KIBANA ===
+sudo apt install kibana
+/etc/kibana/kibana.yml:   server.host: "0.0.0.0"
+sudo /usr/share/elasticsearch/bin/elasticsearch-create-enrollment-token -s kibana
+sudo systemctl enable --now kibana
+sudo systemctl status kibana | grep code
+sudo ufw allow from 192.168.10.0/24 to any port 5601 proto tcp
+Browser: http://192.168.10.160:5601      user elastic
+HTTPS: Nginx in front, Episode 31 (proxy_pass http://127.0.0.1:5601)
+
+=== STEP 4  BEATS (UBU02, the same store) ===
+sudo apt install auditbeat
+Copy http_ca.crt from UBU01 to /etc/auditbeat/
+/etc/auditbeat/auditbeat.yml
+output.elasticsearch:
+  hosts: ["https://ubu01:9200"]
+  username: "elastic"
+  password: "${PW}"
+  ssl.certificate_authorities: ["/etc/auditbeat/http_ca.crt"]
+setup.kibana:
+  host: "http://ubu01:5601"
+"certificate is not valid for ubu01"? Then add  ssl.verification_mode: certificate   (it still checks the CA)
+sudo auditbeat keystore create
+sudo auditbeat keystore add PW
+sudo auditbeat test config && sudo auditbeat test output
+sudo auditbeat setup
+sudo systemctl enable --now auditbeat
+
+The same with metricbeat and packetbeat:
+sudo apt install metricbeat packetbeat
+sudo metricbeat modules enable system nginx
+packetbeat.yml: packetbeat.interfaces.device: any
+And filebeat for logs:  sudo apt install filebeat && sudo filebeat modules enable system
+For real work: not the user elastic, but an API key with only the rights that a beat needs.
+
+Questions in Kibana, Discover:
+file.path : /etc/* and event.action : "updated"
+event.outcome : "failure" and user.name : "root"
+
+Delete old traces after 30 days: Stack Management, Index Lifecycle Policies, delete phase: 30 days.

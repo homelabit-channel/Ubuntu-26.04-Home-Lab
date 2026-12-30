@@ -1,0 +1,79 @@
+Ubuntu 26.04 Home Lab - Episode 32: The traffic policeman
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+UBU02 and UBU03: the two web servers from Episode 31.
+UBU01: sudo systemctl disable --now nginx
+
+=== ALL STEPS IN ONE FILE ===
+sudo apt install haproxy socat
+cat /etc/ssl/lab/lab.crt | sudo tee    /etc/haproxy/lab.pem > /dev/null
+sudo cat /etc/ssl/lab/lab.key | sudo tee -a /etc/haproxy/lab.pem > /dev/null
+sudo chmod 600 /etc/haproxy/lab.pem
+
+Add this to the end of /etc/haproxy/haproxy.cfg:
+
+frontend web
+  bind :80
+  bind :443 ssl crt /etc/haproxy/lab.pem alpn h2,http/1.1
+  http-request redirect scheme https unless { ssl_fc }
+  option forwardfor
+  http-request set-header X-Forwarded-Proto https if { ssl_fc }
+  acl is_admin path_beg /admin
+  acl from_lab src 192.168.10.0/24
+  http-request deny if is_admin !from_lab
+  # acl is_blog hdr(host) -i blog.lab.homelabit.local
+  # use_backend blog if is_blog
+  default_backend team
+
+backend team
+  balance roundrobin
+  option httpchk
+  http-check send meth GET uri / ver HTTP/1.1 hdr Host shop.lab.homelabit.local
+  server ubu02 192.168.10.161:80 check
+  server ubu03 192.168.10.162:80 check
+
+frontend stats
+  bind 192.168.10.160:8404
+  stats enable
+  stats uri /
+  stats refresh 5s
+  stats auth admin:YOUR-PASSWORD
+
+sudo haproxy -c -f /etc/haproxy/haproxy.cfg
+sudo systemctl restart haproxy
+sudo ufw allow from 192.168.10.0/24 to any port 80,443,8404 proto tcp
+
+Watch it:
+while sleep 1; do curl -s https://shop.lab.homelabit.local; done
+
+=== THE REMOTE CONTROL ===
+H="sudo socat stdio /run/haproxy/admin.sock"
+S=team/ubu03
+echo "show servers state"         | $H
+echo "set server $S state drain"  | $H
+echo "set server $S state maint"  | $H
+echo "set server $S state ready"  | $H
+
+=== EXTRA  MODE TCP, FOR DATABASES ===
+frontend db
+  mode tcp
+  option tcplog
+  bind :3307
+  acl lab src 192.168.10.0/24
+  tcp-request connection reject if !lab
+  default_backend databases
+
+backend databases
+  mode tcp
+  option tcp-check
+  server ubu02 192.168.10.161:3306 check
+  server ubu03 192.168.10.162:3306 check backup
+
+=== TASKS ===
+Three times more work:   server ubu02 192.168.10.161:80 check weight 3
+A rule for phones:       acl phone hdr_sub(User-Agent) -i mobile
+A cookie, so a guest stays at one server:
+  cookie SRV insert indirect nocache
+  server ubu02 192.168.10.161:80 check cookie u2

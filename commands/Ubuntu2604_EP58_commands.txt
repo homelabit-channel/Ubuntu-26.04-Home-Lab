@@ -1,0 +1,130 @@
+Ubuntu 26.04 Home Lab - Episode 58: The workshop
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  SVN ===
+sudo apt install subversion libapache2-mod-svn apache2-utils
+sudo mkdir -p /srv/svn
+sudo svnadmin create /srv/svn/shop
+sudo chown -R www-data: /srv/svn
+sudo htpasswd -B -c /etc/apache2/svn.users anna
+sudo htpasswd -B    /etc/apache2/svn.users ben
+
+/srv/svn/access
+[groups]
+team = anna, ben
+[shop:/]
+@team = rw
+* = r
+
+/etc/apache2/conf-available/svn.conf
+<Location /svn>
+  DAV svn
+  SVNParentPath /srv/svn
+  AuthType Basic
+  AuthName "Subversion"
+  AuthUserFile /etc/apache2/svn.users
+  AuthzSVNAccessFile /srv/svn/access
+  Require valid-user
+</Location>
+sudo a2enmod dav_svn authz_svn
+sudo a2enconf svn
+sudo systemctl restart apache2
+
+S=https://ubu01.lab.homelabit.local/svn/shop
+svn mkdir $S/trunk $S/branches $S/tags -m "Start"
+svn checkout $S/trunk shop && cd shop
+echo mango > list.txt
+svn add list.txt
+svn commit -m "First"
+svn update
+svn log
+svn diff -r 1:2
+
+Without a web server, over SSH:      svn checkout svn+ssh://labadmin@ubu01/srv/svn/shop/trunk
+Or with its own small server:        svnserve -d -r /srv/svn      (port 3690, no encryption: only in the lab)
+Windows: TortoiseSVN, https://tortoisesvn.net
+Backup:  sudo svnadmin dump /srv/svn/shop | gzip > shop.svn.gz
+
+=== STEP 2  REDMINE (PODMAN, EPISODE 43 AND 44) ===
+mkdir ~/redmine && cd ~/redmine
+compose.yaml
+services:
+  db:
+    image: docker.io/library/postgres:18
+    env_file: .env
+    volumes: [ "db:/var/lib/postgresql" ]
+  redmine:
+    image: docker.io/library/redmine:6
+    env_file: .env
+    ports: [ "3000:3000" ]
+    volumes: [ "files:/usr/src/redmine/files" ]
+volumes: { db: {}, files: {} }
+
+.env   (chmod 600)
+POSTGRES_USER=redmine
+POSTGRES_PASSWORD=LONG-PASSWORD
+POSTGRES_DB=redmine
+REDMINE_DB_POSTGRES=db
+REDMINE_DB_USERNAME=redmine
+REDMINE_DB_PASSWORD=LONG-PASSWORD
+REDMINE_DB_DATABASE=redmine
+REDMINE_SECRET_KEY_BASE=ANOTHER-LONG-RANDOM-TEXT
+
+podman compose up -d
+podman compose logs -f
+Browser: http://192.168.10.160:3000     admin / admin, then a new password
+A newer version? Look at the tags on Docker Hub, change the number, and make a backup first.
+
+=== STEP 3  JENKINS ===
+sudo apt install fontconfig openjdk-21-jre
+sudo wget -O /etc/apt/keyrings/jenkins.asc https://pkg.jenkins.io/debian-stable/jenkins.io-2026.key
+echo "deb [signed-by=/etc/apt/keyrings/jenkins.asc] https://pkg.jenkins.io/debian-stable binary/" | sudo tee /etc/apt/sources.list.d/jenkins.list
+sudo apt update && sudo apt install jenkins
+sudo cat /var/lib/jenkins/secrets/initialAdminPassword
+sudo ufw allow from 192.168.10.0/24 to any port 8080 proto tcp
+Browser: http://192.168.10.160:8080     Install suggested plugins, make your own user
+Another port:  sudo systemctl edit jenkins      [Service]  Environment="JENKINS_PORT=8090"
+
+=== STEP 4  ROBOT ===
+The robot is the user jenkins. He needs his own rights for Podman without root:
+sudo usermod --add-subuids 300000-365535 --add-subgids 300000-365535 jenkins
+sudo loginctl enable-linger jenkins
+sudo -u jenkins -H bash -c 'cd; podman info | head -3'
+His own SSH key for the Git server:
+sudo -u jenkins -H ssh-keygen -t ed25519
+sudo -u jenkins -H ssh git@ubu01          (one time, answer yes)
+
+Jenkinsfile, in the project
+pipeline {
+  agent any
+  stages {
+    stage('Build')   { steps { sh 'podman build -t shop:$BUILD_NUMBER .' } }
+    stage('Test')    { steps { sh './test.sh $BUILD_NUMBER' } }
+    stage('Deliver') { when { branch 'main' }
+                       steps { sh './push.sh $BUILD_NUMBER' } }
+  }
+  post { always { sh 'podman rm -f test || true' } }
+}
+
+Containerfile
+FROM docker.io/library/nginx:1.28
+COPY index.html /usr/share/nginx/html/
+
+test.sh (chmod 755)
+#!/bin/bash
+set -e
+podman run -d --name test -p 127.0.0.1:8099:80 shop:$1
+sleep 3
+curl -fsS http://127.0.0.1:8099 | grep -i mango
+
+push.sh (chmod 755)
+#!/bin/bash
+set -e
+R=ubu01.lab.homelabit.local:5000/shop
+podman tag shop:$1 $R:$1
+podman push $R:$1
+
+Jenkins: New Item, Multibranch Pipeline, Branch Sources: Git, git@ubu01:/srv/git/shop.git, credential: the SSH key of jenkins
+Scan every minute: Scan Multibranch Pipeline Triggers, 1 minute

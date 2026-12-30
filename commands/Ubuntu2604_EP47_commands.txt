@@ -1,0 +1,125 @@
+Ubuntu 26.04 Home Lab - Episode 47: More conductors
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  HELM ===
+curl -fsSLO https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4
+less get-helm-4
+bash get-helm-4
+helm version
+helm show values CHART        helm template CHART        helm list -A
+
+=== STEP 2  WATCH ===
+helm repo add headlamp https://kubernetes-sigs.github.io/headlamp/
+helm install light headlamp/headlamp -n kube-system
+kubectl create sa viewer -n kube-system
+kubectl create clusterrolebinding viewer --clusterrole view --serviceaccount kube-system:viewer
+kubectl create token viewer -n kube-system
+kubectl -n kube-system port-forward svc/light-headlamp 8080:80
+On your laptop: ssh -L 8080:localhost:8080 labadmin@ubu01      Browser: http://localhost:8080
+The old Kubernetes Dashboard was archived in January 2026. Do not install it new.
+
+=== STEP 3  NODES ===
+UBU01:
+kubectl cordon ubu02
+kubectl drain ubu02 --ignore-daemonsets --delete-emptydir-data
+kubectl delete node ubu02
+UBU02:
+sudo kubeadm reset
+sudo rm -rf /etc/cni/net.d
+
+UBU01:
+sudo kubeadm init phase upload-certs --upload-certs
+sudo kubeadm token create --print-join-command
+UBU02 (the join line and two more options):
+sudo kubeadm join k8s.lab.homelabit.local:6443 --token ... --discovery-token-ca-cert-hash sha256:... \
+  --control-plane --certificate-key ...
+Then the same with UBU03.
+kubectl taint nodes --all node-role.kubernetes.io/control-plane-
+kubectl get nodes
+
+A new worker joins with the same line, but without the two options.
+Only an update: kubectl drain ubu03 --ignore-daemonsets, update, kubectl uncordon ubu03
+
+HAProxy in front of all three (on another machine, or see Episode 59), then k8s in the DNS points to it:
+frontend k8s
+  mode tcp
+  bind :6443
+  default_backend k8s
+backend k8s
+  mode tcp
+  option tcp-check
+  server ubu01 192.168.10.160:6443 check
+  server ubu02 192.168.10.161:6443 check
+  server ubu03 192.168.10.162:6443 check
+
+=== STEP 4  GROW ===
+helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/
+helm install counter metrics-server/metrics-server -n kube-system --set "args={--kubelet-insecure-tls}"
+kubectl top nodes
+kubectl top pods
+
+--- web.yaml ---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web }
+spec:
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+      - name: web
+        image: nginx:1.28
+        resources:
+          requests: { cpu: 100m, memory: 64Mi }
+          limits: { memory: 128Mi }
+--- end ---
+kubectl apply -f web.yaml
+kubectl autoscale deploy web --min 2 --max 10 --cpu 50%
+kubectl get hpa web -w
+Send the guests, in a second window:
+kubectl run guests --rm -it --image=busybox:1.37 --restart=Never -- sh -c "while true; do wget -q -O- http://web > /dev/null; done"
+Not enough? Start guests2 and guests3, too.
+
+=== EXTRA  A DRAWER ON THE NAS, BY HAND ===
+--- pv.yaml ---
+apiVersion: v1
+kind: PersistentVolume
+metadata: { name: nas1 }
+spec:
+  capacity: { storage: 5Gi }
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  nfs: { server: 192.168.10.50, path: /mnt/tank/k8s }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: files }
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  resources: { requests: { storage: 5Gi } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: shelf }
+spec:
+  containers:
+  - name: shelf
+    image: nginx:1.28
+    volumeMounts: [ { name: files, mountPath: /usr/share/nginx/html } ]
+  volumes:
+  - name: files
+    persistentVolumeClaim: { claimName: files }
+--- end ---
+
+=== EXTRA  BOXES FROM OUR OWN WAREHOUSE (EPISODE 43) ===
+All three servers must trust our office:
+sudo cp ca.crt /usr/local/share/ca-certificates/homelab.crt && sudo update-ca-certificates && sudo systemctl restart containerd
+image: ubu01.lab.homelabit.local:5000/shop:1.0
+With a password:
+kubectl create secret docker-registry store --docker-server ubu01.lab.homelabit.local:5000 --docker-username anna --docker-password LONG-PASSWORD
+and in the spec of the pod:   imagePullSecrets: [ { name: store } ]

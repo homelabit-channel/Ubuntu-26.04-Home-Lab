@@ -1,0 +1,55 @@
+Ubuntu 26.04 Home Lab - Episode 55: The big button
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== IMPORTANT ===
+The last AWX release is 24.6.1 from July 2024, and the release pipeline was removed in November 2026.
+Use AWX only for learning. For a new installation, take step 4 or another tool.
+
+=== STEP 2  AWX (ONLY IN THE LAB) ===
+You need a small Kubernetes with 6 GB of memory (Episode 45) and Helm (Episode 47).
+helm repo add awx-operator https://ansible-community.github.io/awx-operator-helm/
+helm install op awx-operator/awx-operator -n awx --create-namespace
+awx.yaml
+apiVersion: awx.ansible.com/v1beta1
+kind: AWX
+metadata: { name: demo }
+spec: { service_type: ClusterIP }
+
+kubectl apply -n awx -f awx.yaml
+kubectl -n awx get pods -w
+kubectl -n awx get secret demo-admin-password -o jsonpath='{.data.password}' | base64 -d; echo
+kubectl -n awx port-forward svc/demo-service 8080:80
+Browser: http://localhost:8080     admin
+
+=== STEP 3  FIVE CLICKS (AWX) ===
+1  Resources, Inventories, Add inventory: lab. Hosts, Add: ubu02, ubu03
+2  Resources, Credentials, Add: type Machine, user labadmin, SSH private key, Privilege escalation: sudo and the password
+3  Resources, Projects, Add: Source Control Type Git, URL of your repository, Sync
+4  Resources, Templates, Add job template: inventory lab, project, playbook first.yml, credential
+5  The rocket: Launch. The result: Views, Jobs
+
+=== STEP 4  SEMAPHORE (UBU01 WITH PODMAN) ===
+openssl rand -base64 32        (write it into your password manager)
+podman run -d --name buttons -p 3000:3000 \
+  -v sem-conf:/etc/semaphore -v sem-data:/var/lib/semaphore \
+  -e SEMAPHORE_DB_DIALECT=sqlite -e SEMAPHORE_ADMIN=boss \
+  -e SEMAPHORE_ADMIN_PASSWORD=LONG-PASSWORD -e SEMAPHORE_ADMIN_NAME=Boss \
+  -e SEMAPHORE_ADMIN_EMAIL=boss@lab.homelabit.local \
+  -e SEMAPHORE_ACCESS_KEY_ENCRYPTION="THE-RANDOM-KEY" \
+  docker.io/semaphoreui/semaphore:latest
+podman logs buttons
+sudo ufw allow from 192.168.10.0/24 to any port 3000 proto tcp
+Browser: http://192.168.10.160:3000      user boss
+When you like it: take a fixed version and not "latest", make a Quadlet file (Episode 44), and put Nginx with HTTPS in front (Episode 31).
+
+In this order: Key Store (SSH key, sudo password), Repositories, Inventory, Variable Groups, Task Templates, Run.
+Test the way first:   ssh -i THE-KEY labadmin@ubu02
+
+One after the other, in the playbook:
+- hosts: web
+  serial: 1
+
+A survey: in the template, Survey Variables, for example   new_user
+In the playbook:   ansible.builtin.user: { name: "{{ new_user }}" }

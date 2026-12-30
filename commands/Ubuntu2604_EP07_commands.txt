@@ -1,0 +1,63 @@
+Ubuntu 26.04 Home Lab - Episode 07: Look inside
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  DIARY ===
+journalctl -u ssh
+journalctl -f
+journalctl --since "1 hour ago"
+journalctl -b
+journalctl -b -p err
+journalctl -xeu cron
+journalctl -g "apparmor"
+journalctl --disk-usage
+sudo journalctl --vacuum-time=30d
+
+A limit of 500 MB:
+sudo mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nSystemMaxUse=500M\n' | sudo tee /etc/systemd/journald.conf.d/home.conf
+sudo systemctl restart systemd-journald
+
+=== STEP 2  ARCHIVE ===
+If rsyslog is not installed:
+sudo apt install rsyslog
+sudo grep sudo /var/log/auth.log
+
+UBU01 listens:
+printf 'module(load="imtcp")\ninput(type="imtcp" port="514")\n' | sudo tee /etc/rsyslog.d/10-listen.conf
+sudo systemctl restart rsyslog
+ss -ltn | grep 514
+
+UBU02 sends:
+echo '*.* @@192.168.10.160:514' | sudo tee /etc/rsyslog.d/90-send.conf
+sudo systemctl restart rsyslog
+
+Test. UBU01:
+sudo tail -f /var/log/syslog
+UBU02:
+logger "Hello from the twin"
+
+=== STEP 3  NUMBERS ===
+sudo apt install sysstat
+sudo systemctl enable --now sysstat
+systemctl list-timers "sysstat*"
+sar -u
+sar -r
+sar -n DEV
+sar -u -1 -s 02:00:00 -e 04:00:00
+
+=== STEP 4  BROWSER ===
+sudo apt install cockpit
+sudo systemctl enable --now cockpit.socket
+Browser:  https://192.168.10.160:9090
+
+Webmin (from the maker, only for the lab). See https://webmin.com/download/
+wget https://www.webmin.com/download/deb/webmin-current.deb
+sudo apt install ./webmin-current.deb
+Browser:  https://192.168.10.160:10000
+
+Usermin:
+wget https://www.webmin.com/download/deb/usermin-current.deb
+sudo apt install ./usermin-current.deb
+Browser:  https://192.168.10.160:20000

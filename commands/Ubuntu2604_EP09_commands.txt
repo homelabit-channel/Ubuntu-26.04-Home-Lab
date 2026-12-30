@@ -1,0 +1,88 @@
+Ubuntu 26.04 Home Lab - Episode 09: Close the gates
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+Keep the Proxmox console ready. A firewall can lock you out.
+
+=== STEP 1  CLOSE (UBU01) ===
+sudo ufw allow ssh
+sudo ufw enable
+sudo ufw status verbose
+
+=== STEP 2  RULES (UBU01) ===
+sudo ufw allow from 192.168.10.0/24 to any port 9090 proto tcp comment 'Cockpit'
+sudo ufw allow from 192.168.10.0/24 to any port 514 proto tcp comment 'Log archive'
+sudo ufw allow from 192.168.10.0/24 to any port 123 proto udp comment 'Time'
+sudo ufw limit ssh
+
+sudo ufw status numbered
+sudo ufw delete 3
+
+Test from UBU02:
+nc -zvw3 192.168.10.160 22
+nc -zvw3 192.168.10.160 80
+
+Look at the engine:
+sudo nft list ruleset
+
+Use nftables directly? Then switch off UFW first. Never use both:
+sudo ufw disable
+sudo systemctl enable --now nftables
+Rules file: /etc/nftables.conf
+
+Extra: the server as a router (masquerade) for an inner network 10.10.10.0/24.
+ens18 = outside, ens19 = inside.
+  1. echo "net.ipv4.ip_forward=1" | sudo tee /etc/sysctl.d/60-forward.conf
+     sudo sysctl --system
+  2. sudo ufw route allow in on ens19 out on ens18
+  3. At the end of /etc/ufw/before.rules, after the last COMMIT:
+*nat
+:POSTROUTING ACCEPT [0:0]
+-A POSTROUTING -s 10.10.10.0/24 -o ens18 -j MASQUERADE
+COMMIT
+  4. sudo ufw reload
+
+=== STEP 3  BOND (UBU02) ===
+Proxmox: UBU02 > Hardware > Add > Network Device (vmbr0). Check the name: ip -br link
+
+sudo tee /etc/netplan/99-home.yaml > /dev/null <<'EOF'
+network:
+  version: 2
+  ethernets:
+    ens18: {dhcp4: false}
+    ens19: {dhcp4: false}
+  bonds:
+    bond0:
+      interfaces: [ens18, ens19]
+      addresses: [192.168.10.161/24]
+      routes: [{to: default, via: 192.168.10.1}]
+      nameservers: {search: [homelabit.local], addresses: [192.168.10.1]}
+      parameters: {mode: active-backup, mii-monitor-interval: 100}
+EOF
+sudo chmod 600 /etc/netplan/99-home.yaml
+
+In the PROXMOX CONSOLE:
+sudo netplan generate          (finds wrong spaces and typing mistakes)
+sudo netplan apply
+("netplan try" refuses a bond with parameters: it cannot take it back. Bonus 2 shows a safety timer.)
+
+cat /proc/net/bonding/bond0
+
+Test from UBU01, and disconnect the first card in Proxmox (Network Device > Disconnect):
+ping 192.168.10.161
+
+=== STEP 4  SPEED ===
+UBU01:
+sudo apt install iperf3
+sudo ufw allow 5201/tcp
+iperf3 -s
+UBU02:
+sudo apt install iperf3
+iperf3 -c 192.168.10.160
+iperf3 -c 192.168.10.160 -R
+UBU01, after the test:
+sudo ufw delete allow 5201/tcp
+
+=== LOCKED OUT? (Proxmox console) ===
+sudo ufw allow ssh
+sudo ufw disable

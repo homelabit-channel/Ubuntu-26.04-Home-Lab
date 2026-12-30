@@ -1,0 +1,108 @@
+Ubuntu 26.04 Home Lab - Episode 23: Pull the plug
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+Start: three servers with step 1 of Episode 22, and "gluster peer status" shows two peers, Connected.
+
+=== STEP 1  COPY ===
+All three:
+sudo mkdir /gluster/rep
+UBU01:
+sudo gluster volume create safe replica 3 ubu01:/gluster/rep ubu02:/gluster/rep ubu03:/gluster/rep
+sudo gluster volume start safe
+sudo mkdir -p /mnt/safe
+sudo mount -t glusterfs ubu01:/safe /mnt/safe
+df -h /mnt/safe
+echo hello | sudo tee /mnt/safe/hello.txt
+ls /gluster/rep          (on each server)
+
+With an arbiter (the third server stores only names, no data):
+sudo gluster volume create NAME replica 3 arbiter 1 ubu01:/gluster/arb ubu02:/gluster/arb ubu03:/gluster/arb
+
+=== STEP 2  BREAK ===
+UBU01:
+while sleep 1; do date | sudo tee -a /mnt/safe/log.txt; done
+Proxmox: UBU03 > Stop (not Shutdown). Wait up to 42 seconds.
+Then: UBU03 > Start
+sudo gluster volume status safe
+sudo gluster volume heal safe info
+ls -l /gluster/rep       (on each server)
+
+Split brain, take the newest version of one file:
+sudo gluster volume heal safe info split-brain
+sudo gluster volume heal safe split-brain latest-mtime /log.txt
+
+=== STEP 3  MIX ===
+All three:
+sudo mkdir /gluster/dis /gluster/m1 /gluster/m2
+UBU01, dispersed:
+sudo gluster volume create clever disperse 3 redundancy 1 ubu01:/gluster/dis ubu02:/gluster/dis ubu03:/gluster/dis
+sudo gluster volume start clever
+sudo mkdir -p /mnt/clever && sudo mount -t glusterfs ubu01:/clever /mnt/clever
+df -h /mnt/clever
+UBU01, distributed and replicated:
+sudo gluster volume create mix replica 3 ubu01:/gluster/m1 ubu02:/gluster/m1 ubu03:/gluster/m1 ubu01:/gluster/m2 ubu02:/gluster/m2 ubu03:/gluster/m2
+sudo gluster volume start mix
+sudo gluster volume info mix
+(All volumes share the same 10 GB disk in our lab. So the free space is shared too.)
+
+=== STEP 4  DOORS (UBU01) ===
+Only inside of the lab, never to the internet.
+NFS-Ganesha:
+sudo systemctl disable --now nfs-server
+sudo apt install nfs-ganesha-gluster
+sudo mv /etc/ganesha/ganesha.conf /etc/ganesha/ganesha.conf.old
+sudo tee /etc/ganesha/ganesha.conf > /dev/null <<'EOF'
+NFS_CORE_PARAM {
+  Protocols = 4;
+}
+EXPORT {
+  Export_Id = 101;
+  Path = "/safe";
+  Pseudo = "/safe";
+  Access_Type = RW;
+  Squash = "root_squash";
+  SecType = "sys";
+  FSAL {
+    name = GLUSTER;
+    hostname = "192.168.10.160";
+    volume = "safe";
+  }
+}
+LOG {
+  Default_Log_Level = WARN;
+}
+EOF
+sudo systemctl enable --now nfs-ganesha
+sudo systemctl restart nfs-ganesha
+sudo ufw allow from 192.168.10.0/24 to any port 2049
+Another computer:
+sudo mount -t nfs4 ubu01:/safe /mnt/test
+
+Samba (install and users: see Episode 18):
+sudo mkdir -p /mnt/safe/team
+sudo chgrp team /mnt/safe/team && sudo chmod 2770 /mnt/safe/team
+sudo tee -a /etc/samba/smb.conf > /dev/null <<'EOF'
+
+[safe]
+  path = /mnt/safe/team
+  valid users = @team
+  read only = no
+  kernel share modes = no
+  kernel oplocks = no
+EOF
+testparm -s && sudo systemctl restart smbd
+sudo ufw allow from 192.168.10.0/24 to any port 445
+Windows:  net use S: \\ubu01\safe /user:anna
+
+A door that never closes (CTDB), the idea. UBU01 and UBU02, both with the same Samba settings:
+sudo apt install ctdb
+/etc/ctdb/nodes               192.168.10.160  and  192.168.10.161  (one per line)
+/etc/ctdb/public_addresses    192.168.10.169/24 ens18
+/etc/samba/smb.conf [global]  clustering = yes
+CTDB also needs a lock file on the Gluster volume ("recovery lock" in /etc/ctdb/ctdb.conf).
+sudo ufw allow from 192.168.10.0/24 to any port 4379
+sudo systemctl enable --now ctdb
+sudo ctdb status
+sudo ctdb ip
+Windows then uses \\192.168.10.169\safe

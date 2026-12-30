@@ -1,0 +1,67 @@
+Ubuntu 26.04 Home Lab - Episode 01: Your first Ubuntu server
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+
+------------------------------------------------------------
+STEP 1  DOWNLOAD
+------------------------------------------------------------
+Web page:
+https://releases.ubuntu.com/26.04/
+
+Image link for Proxmox (Download from URL). Use a newer 26.04.x if there is one:
+https://releases.ubuntu.com/26.04/ubuntu-26.04.1-live-server-amd64.iso
+
+Checksum list:
+https://releases.ubuntu.com/26.04/SHA256SUMS
+
+Check on Linux (image and SHA256SUMS in the same folder):
+sha256sum -c SHA256SUMS --ignore-missing
+
+Check on Windows (PowerShell, in the download folder):
+Get-FileHash .\ubuntu-26.04.1-live-server-amd64.iso -Algorithm SHA256
+
+------------------------------------------------------------
+STEP 2  CREATE (Proxmox: Create VM)
+------------------------------------------------------------
+Name     UBU01
+ISO      ubuntu-26.04.1-live-server-amd64.iso
+Disk     32 GB
+Cores    2
+Memory   4096 MB
+Bridge   vmbr0
+
+------------------------------------------------------------
+STEP 3  INSTALL
+------------------------------------------------------------
+Storage       Use an entire disk, with LVM
+Server name   ubu01
+User name     labadmin
+Password      long, and your own
+SSH           [X] Install OpenSSH server
+
+------------------------------------------------------------
+STEP 4  LOG IN
+------------------------------------------------------------
+In the Proxmox console, find the address:
+ip -br addr
+
+On your own computer (replace the address with yours):
+ssh labadmin@192.168.10.215
+
+Four health checks on UBU01:
+lsb_release -d
+df -h /
+timedatectl
+sudo apt update
+
+------------------------------------------------------------
+YOUR TURN
+------------------------------------------------------------
+exit
+uptime
+
+------------------------------------------------------------
+FIX: connection refused (type this in the Proxmox console)
+------------------------------------------------------------
+sudo apt update
+sudo apt install openssh-server

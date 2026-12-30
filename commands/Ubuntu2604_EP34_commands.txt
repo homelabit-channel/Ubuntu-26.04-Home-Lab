@@ -1,0 +1,96 @@
+Ubuntu 26.04 Home Lab - Episode 34: The cousin
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+UBU01 and UBU02: clean snapshots without MySQL. The certificate files from Episode 27 are in /etc/ssl/lab on both.
+
+=== STEP 1  START ===
+sudo apt install mariadb-server mariadb-backup
+sudo mariadb
+SELECT user, host, plugin FROM mysql.user;
+SELECT @@datadir;                 (Ubuntu 26.04: /var/lib/mariadb/)
+CREATE DATABASE shop;
+CREATE TABLE shop.fruit (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50), price DECIMAL(6,2));
+INSERT INTO shop.fruit (name,price) VALUES ('Mango',2.50),('Papaya',1.80);
+
+=== STEP 2  LOCK ===
+sudo mkdir -m 755 /etc/mysql/ssl
+sudo cp /etc/ssl/lab/lab.crt /etc/ssl/lab/lab.key /etc/ssl/lab/ca.crt /etc/mysql/ssl/
+sudo chown -R mysql: /etc/mysql/ssl
+sudo chmod 600 /etc/mysql/ssl/lab.key
+
+/etc/mysql/mariadb.conf.d/99-home.cnf      (UBU02: server_id = 161 and also read_only = ON)
+[mariadbd]
+bind-address = 0.0.0.0
+server_id = 160
+log_bin = mariadb-bin
+gtid_strict_mode = ON
+ssl_cert = /etc/mysql/ssl/lab.crt
+ssl_key  = /etc/mysql/ssl/lab.key
+ssl_ca   = /etc/mysql/ssl/ca.crt
+
+sudo systemctl restart mariadb
+sudo ufw allow from 192.168.10.0/24 to any port 3306 proto tcp
+
+sudo mariadb
+CREATE USER 'shop'@'192.168.10.%' IDENTIFIED BY 'LONG-PASSWORD' REQUIRE SSL;
+GRANT SELECT, INSERT, UPDATE, DELETE ON shop.* TO 'shop'@'192.168.10.%';
+CREATE USER 'copy'@'192.168.10.161' IDENTIFIED BY 'COPY-PASSWORD' REQUIRE SSL;
+GRANT REPLICATION SLAVE ON *.* TO 'copy'@'192.168.10.161';
+
+From UBU02:
+mariadb -h ubu01.lab.homelabit.local -u shop -p --ssl-ca=/etc/ssl/lab/ca.crt -e status
+
+=== STEP 3  BACKUP ===
+Small database: the dump
+sudo mariadb-dump --single-transaction --databases shop > shop.sql
+sudo mariadb < shop.sql
+
+Big database: the files (the folder must be empty)
+sudo mkdir -p /srv/backup
+sudo mariadb-backup --backup  --target-dir=/srv/backup/full
+sudo mariadb-backup --prepare --target-dir=/srv/backup/full
+sudo cat /srv/backup/full/mariadb_backup_binlog_info       (the last field is the position)
+
+=== STEP 4  TWIN ===
+Copy the folder to UBU02:
+sudo tar czf - -C /srv/backup full | ssh ubu02 'cat > full.tgz'
+
+UBU02 (with MariaDB, the certificate files and 99-home.cnf):
+sudo mkdir -p /srv/backup && sudo tar xzf ~/full.tgz -C /srv/backup
+cd /var/lib
+sudo systemctl stop mariadb
+sudo mv mariadb mariadb.old
+sudo mariadb-backup --copy-back --target-dir=/srv/backup/full
+sudo chown -R mysql: mariadb
+sudo systemctl start mariadb
+
+sudo mariadb
+SET GLOBAL gtid_slave_pos='0-160-7';          (your own number!)
+CHANGE MASTER TO MASTER_HOST='ubu01.lab.homelabit.local',
+  MASTER_USER='copy', MASTER_PASSWORD='COPY-PASSWORD', MASTER_SSL=1,
+  MASTER_SSL_CA='/etc/mysql/ssl/ca.crt', MASTER_USE_GTID=slave_pos;
+START REPLICA;
+SHOW REPLICA STATUS\G
+
+Make the twin the boss:
+STOP REPLICA; RESET REPLICA ALL; SET GLOBAL read_only=OFF;
+(and remove read_only from 99-home.cnf)
+
+=== EXTRA  PHPMYADMIN ===
+See the text file of Episode 29.
+
+=== EXTRA  GALERA (THREE SERVERS, WRITE ON EACH ONE) ===
+/etc/mysql/mariadb.conf.d/99-galera.cnf on all three servers:
+[galera]
+wsrep_on = ON
+wsrep_provider = /usr/lib/galera/libgalera_smm.so
+wsrep_cluster_name = lab
+wsrep_cluster_address = gcomm://192.168.10.160,192.168.10.161,192.168.10.162
+binlog_format = row
+default_storage_engine = InnoDB
+innodb_autoinc_lock_mode = 2
+First server: sudo galera_new_cluster      The others: sudo systemctl restart mariadb
+Gates between the servers: 3306, 4567 (tcp and udp), 4568, 4444
+Check: SHOW STATUS LIKE 'wsrep_cluster_size';

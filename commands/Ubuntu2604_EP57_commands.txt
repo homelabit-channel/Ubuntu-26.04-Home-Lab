@@ -1,0 +1,88 @@
+Ubuntu 26.04 Home Lab - Episode 57: The time machine
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  TRAVEL ===
+sudo apt install git
+git config --global user.name  "Anna"
+git config --global user.email anna@lab.homelabit.local
+git config --global init.defaultBranch main
+mkdir ~/configs && cd ~/configs && git init
+git add .
+git commit -m "Add the mail server to the zone"
+git status
+git diff
+git log --oneline --graph
+git restore named.conf
+git revert 3f2a1c9
+git switch -c idea
+git switch main
+git merge idea
+git branch -d idea
+Files that should never go in:   echo .env >> .gitignore
+
+=== STEP 2  SHARE (UBU01) ===
+sudo adduser --system --group --shell /usr/bin/git-shell --home /srv/git git
+sudo -u git git init --bare -b main /srv/git/configs.git
+sudo -u git mkdir -m 700 /srv/git/.ssh
+sudo -u git tee -a /srv/git/.ssh/authorized_keys < anna.pub
+sudo chmod 600 /srv/git/.ssh/authorized_keys
+Only some users may use SSH (AllowUsers in Episode 4)? Then add git.
+
+UBU02:
+git remote add origin git@ubu01:/srv/git/configs.git
+git push -u origin main
+git clone git@ubu01:/srv/git/configs.git
+git pull
+git push
+A conflict: open the file, choose between <<<<<<< and >>>>>>>, then git add FILE and git commit
+
+=== STEP 3  WEB (UBU01, APACHE WITH HTTPS FROM EPISODE 27) ===
+sudo apt install apache2-utils acl
+sudo htpasswd -B -c /etc/apache2/git.users anna
+/etc/apache2/conf-available/git.conf
+SetEnv GIT_PROJECT_ROOT /srv/git
+SetEnv GIT_HTTP_EXPORT_ALL
+ScriptAlias /git/ /usr/lib/git-core/git-http-backend/
+<Location /git>
+  AuthType Basic
+  AuthName "Git"
+  AuthUserFile /etc/apache2/git.users
+  Require valid-user
+</Location>
+
+sudo a2enmod cgid env
+sudo a2enconf git
+sudo -u git git -C /srv/git/configs.git config http.receivepack true
+sudo git config --system --add safe.directory '/srv/git/*'
+Rights for the web server and for the user git, with ACL.
+(Do not use core.sharedRepository: Apache on Ubuntu 26.04 may not set the group bit, and the push fails.)
+sudo setfacl -m u:www-data:x /srv/git
+sudo setfacl -R -m u:git:rwX,u:www-data:rwX,d:u:git:rwX,d:u:www-data:rwX /srv/git/configs.git
+sudo systemctl restart apache2
+git clone https://ubu01.lab.homelabit.local/git/configs.git
+
+The page to look at:
+sudo apt install gitweb
+/etc/gitweb.conf:   $projectroot = "/srv/git";
+sudo a2enconf gitweb && sudo systemctl reload apache2
+Protect it: the same Location block with /gitweb
+Browser: https://ubu01.lab.homelabit.local/gitweb/
+
+=== STEP 4  WINDOWS, AND THE OLD WORLD ===
+Git for Windows: https://git-scm.com/download/win      TortoiseGit: https://tortoisegit.org
+In Git Bash:  ssh-keygen -t ed25519     and send the file id_ed25519.pub to the server
+TortoiseGit with SSH keys from OpenSSH: Settings, Network, SSH client: C:\Program Files\Git\usr\bin\ssh.exe
+
+Move a Subversion project:
+sudo apt install git-svn
+git svn clone http://ubu01/svn/shop -s shop
+cd shop && git log --oneline
+git branch -m main
+On UBU01 first: sudo -u git git init --bare -b main /srv/git/shop.git
+git remote add origin git@ubu01:/srv/git/shop.git
+git push -u origin main
+
+=== TASKS ===
+sudo apt install etckeeper        (the folder /etc in Git, before and after every update)

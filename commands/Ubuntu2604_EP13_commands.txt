@@ -1,0 +1,137 @@
+Ubuntu 26.04 Home Lab - Episode 13: Home from anywhere
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  KEYS (UBU01, as root) ===
+sudo -i
+apt install wireguard-tools qrencode iptables
+umask 077
+cd /etc/wireguard
+wg genkey | tee server.key | wg pubkey > server.pub
+wg genkey | tee phone.key  | wg pubkey > phone.pub
+
+=== STEP 2  SERVER ===
+This block puts the keys into the file by itself:
+cat > /etc/wireguard/wg0.conf <<EOF
+[Interface]
+PrivateKey = $(cat server.key)
+Address = 10.8.0.1/24
+ListenPort = 51820
+PostUp = iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o ens18 -j MASQUERADE
+PostDown = iptables -t nat -D POSTROUTING -s 10.8.0.0/24 -o ens18 -j MASQUERADE
+
+[Peer]
+# phone
+PublicKey = $(cat phone.pub)
+AllowedIPs = 10.8.0.2/32
+EOF
+
+echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/60-forward.conf
+chmod 644 /etc/sysctl.d/60-forward.conf
+sysctl --system
+ufw allow 51820/udp
+ufw route allow in on wg0 out on ens18
+systemctl enable --now wg-quick@wg0
+wg show
+
+It does not start? AppArmor has a cage for wg-quick. Look here:
+journalctl -xeu wg-quick@wg0
+grep DENIED /var/log/audit/audit.log
+
+Router: forward UDP 51820 to 192.168.10.160
+Your public address:
+curl -4 https://ifconfig.me
+
+=== STEP 3  PHONE ===
+Change MY-PUBLIC-ADDRESS first:
+cat > /etc/wireguard/phone.conf <<EOF
+[Interface]
+PrivateKey = $(cat phone.key)
+Address = 10.8.0.2/32
+DNS = 192.168.10.1
+
+[Peer]
+PublicKey = $(cat server.pub)
+Endpoint = MY-PUBLIC-ADDRESS:51820
+AllowedIPs = 192.168.10.0/24, 10.8.0.0/24
+PersistentKeepalive = 25
+EOF
+qrencode -t ansiutf8 < phone.conf
+rm phone.conf phone.key
+clear
+
+Everything through the tunnel (hotel, cafe):
+AllowedIPs = 0.0.0.0/0
+
+Laptop: the same steps with new keys and Address = 10.8.0.3/32.
+Add on the server, in wg0.conf:
+[Peer]
+# laptop
+PublicKey = <laptop.pub>
+AllowedIPs = 10.8.0.3/32
+Then:
+systemctl restart wg-quick@wg0
+
+Linux client:
+sudo apt install wireguard-tools
+sudo wg-quick up home
+sudo wg-quick down home
+
+=== STEP 4  OPENVPN ===
+On UBU01:
+sudo apt install openvpn easy-rsa
+make-cadir ~/vpn-ca && cd ~/vpn-ca
+./easyrsa init-pki
+./easyrsa build-ca
+./easyrsa build-server-full ubu01 nopass
+./easyrsa build-client-full anna
+./easyrsa gen-crl
+openvpn --genkey secret ta.key
+sudo cp pki/ca.crt pki/issued/ubu01.crt pki/private/ubu01.key pki/crl.pem ta.key /etc/openvpn/server/
+sudo chmod 600 /etc/openvpn/server/ubu01.key /etc/openvpn/server/ta.key
+sudo chmod 644 /etc/openvpn/server/crl.pem
+
+/etc/openvpn/server/server.conf
+port 1194
+proto udp
+dev tun
+ca ca.crt
+cert ubu01.crt
+key ubu01.key
+dh none
+tls-crypt ta.key
+crl-verify crl.pem
+topology subnet
+server 10.9.0.0 255.255.255.0
+push "route 192.168.10.0 255.255.255.0"
+keepalive 10 60
+persist-tun
+
+sudo ufw allow 1194/udp
+sudo ufw route allow in on tun0 out on ens18
+sudo iptables -t nat -A POSTROUTING -s 10.9.0.0/24 -o ens18 -j MASQUERADE
+(the iptables line is gone after a restart; for a permanent rule see Episode 09, before.rules)
+sudo systemctl enable --now openvpn-server@server
+
+One file for Anna (anna.ovpn):
+client
+dev tun
+proto udp
+remote MY-PUBLIC-ADDRESS 1194
+nobind
+persist-tun
+remote-cert-tls server
+<ca>  content of ca.crt  </ca>
+<cert>  content of pki/issued/anna.crt  </cert>
+<key>  content of pki/private/anna.key  </key>
+<tls-crypt>  content of ta.key  </tls-crypt>
+
+Anna leaves:
+cd ~/vpn-ca
+./easyrsa revoke anna
+./easyrsa gen-crl
+sudo cp pki/crl.pem /etc/openvpn/server/
+
+The list crl.pem gets old (180 days by default). After that, nobody can connect.
+Make a new one in time with gen-crl, and copy it again.

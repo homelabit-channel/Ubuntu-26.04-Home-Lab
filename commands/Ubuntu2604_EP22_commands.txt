@@ -1,0 +1,78 @@
+Ubuntu 26.04 Home Lab - Episode 22: One big folder
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== NAMES (all three servers) ===
+With our DNS (Episode 14), ubu03 is already in the zone. Without DNS, add to /etc/hosts:
+192.168.10.160 ubu01
+192.168.10.161 ubu02
+192.168.10.162 ubu03
+IMPORTANT: on each server, the own name must not point to 127.0.1.1. Delete this line in /etc/hosts.
+
+=== STEP 1  TEAM (UBU01 and UBU02, later UBU03 too) ===
+WARNING: the disk is erased. Find the new empty 10 GB disk with lsblk and change sdX.
+sudo mkfs.ext4 /dev/sdX
+sudo mkdir -p /gluster
+echo "UUID=$(sudo blkid -s UUID -o value /dev/sdX) /gluster ext4 defaults,nofail 0 2" | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload
+sudo mount -a && df -h /gluster
+sudo mkdir -p /gluster/brick
+sudo apt install glusterfs-server
+sudo systemctl enable --now glusterd
+gluster --version
+
+NET=192.168.10.0/24
+sudo ufw allow from $NET to any port 24007 proto tcp
+sudo ufw allow from $NET to any port 49152:60999 proto tcp
+
+Only UBU01:
+sudo gluster peer probe ubu02
+sudo gluster peer status
+
+=== STEP 2  FOLDER (UBU01) ===
+B1=ubu01:/gluster/brick
+B2=ubu02:/gluster/brick
+sudo gluster volume create big $B1 $B2
+sudo gluster volume start big
+sudo gluster volume info big
+sudo gluster volume status big
+sudo mount -t glusterfs ubu01:/big /mnt
+df -h /mnt
+sudo touch /mnt/file{1..20}
+ls /mnt | wc -l
+ls /gluster/brick        (on each server)
+
+Another Linux client:
+sudo apt install glusterfs-client
+At every start, /etc/fstab, one line:
+ubu01:/big /mnt/big glusterfs defaults,_netdev,nofail,backup-volfile-servers=ubu02:ubu03 0 0
+
+=== STEP 3  LIMIT ===
+sudo gluster volume quota big enable
+sudo mkdir /mnt/videos
+sudo gluster volume quota big limit-usage /videos 1GB
+sudo gluster volume quota big list
+Warning already at 70 percent:
+sudo gluster volume quota big limit-usage /videos 1GB 70
+Remove the limit:
+sudo gluster volume quota big remove /videos
+
+=== STEP 4  GROW ===
+UBU03: step 1 first (disk, brick, program, gates). Then on UBU01:
+sudo gluster peer probe ubu03
+sudo gluster volume add-brick big ubu03:/gluster/brick
+df -h /mnt
+sudo gluster volume rebalance big start
+sudo gluster volume rebalance big status
+
+Take it out again. Never skip the status:
+sudo gluster volume remove-brick big ubu03:/gluster/brick start
+sudo gluster volume remove-brick big ubu03:/gluster/brick status
+Only after "completed" and failures 0:
+sudo gluster volume remove-brick big ubu03:/gluster/brick commit
+
+Delete the volume at the end (all data is gone):
+sudo umount /mnt
+sudo gluster volume stop big
+sudo gluster volume delete big

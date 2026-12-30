@@ -1,0 +1,63 @@
+Ubuntu 26.04 Home Lab - Episode 03: Keep it fresh
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  UPDATE ===
+sudo apt update
+sudo apt upgrade
+ls /var/run/reboot-required
+sudo reboot
+
+Automatic security updates:
+cat /etc/apt/apt.conf.d/20auto-upgrades
+systemctl status unattended-upgrades
+If they are off:
+sudo dpkg-reconfigure -plow unattended-upgrades
+
+=== STEP 2  SOFTWARE ===
+apt search htop
+apt show htop
+sudo apt install htop
+apt list --installed htop
+sudo apt remove htop
+sudo apt purge htop
+sudo apt autoremove
+less /var/log/apt/history.log
+cat /etc/apt/sources.list.d/ubuntu.sources
+
+=== STEP 3  SNAP ===
+snap find hello-world
+sudo snap install hello-world
+hello-world
+snap list
+sudo snap remove hello-world
+
+=== STEP 4  SUDO: one small key for Anna ===
+sudo visudo -f /etc/sudoers.d/anna
+
+Write this one line:
+anna ALL=(root) /usr/bin/systemctl restart cron
+
+Test:
+su - anna
+sudo systemctl restart cron
+sudo systemctl stop ssh
+sudo -l
+exit
+
+=== TIME ZONE AND LANGUAGE ===
+timedatectl list-timezones
+sudo timedatectl set-timezone Asia/Ho_Chi_Minh
+timedatectl
+localectl
+
+Another language (example: Vietnamese):
+sudo apt install language-pack-vi
+localectl list-locales
+sudo localectl set-locale LANG=vi_VN.UTF-8
+
+=== YOUR TURN ===
+sudo apt install tree
+tree ~
+sudo apt purge tree

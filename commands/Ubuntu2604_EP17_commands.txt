@@ -1,0 +1,97 @@
+Ubuntu 26.04 Home Lab - Episode 17: A disk for everybody
+Home Lab IT Channel (@HomeLabIT)
+All names and addresses are lab examples. Change them to fit your lab.
+Before you start: make a snapshot.
+
+=== STEP 1  SHARE (UBU01) ===
+sudo apt install nfs-kernel-server
+sudo mkdir -p /srv/share
+sudo chown labadmin:labadmin /srv/share
+echo '/srv/share 192.168.10.0/24(rw,sync,no_subtree_check)' | sudo tee -a /etc/exports
+sudo exportfs -ra
+sudo exportfs -v
+sudo ufw allow from 192.168.10.0/24 to any port 2049
+
+=== STEP 2  MOUNT (UBU02) ===
+sudo apt install nfs-common
+sudo mkdir -p /mnt/share
+sudo mount ubu01:/srv/share /mnt/share
+echo "hello from ubu02" > /mnt/share/test.txt
+df -h /mnt/share
+On UBU01:  cat /srv/share/test.txt
+(No DNS from Episode 14? Use 192.168.10.160 instead of ubu01.)
+
+After a restart, one single line:
+echo 'ubu01:/srv/share /mnt/share nfs nofail,x-systemd.automount,_netdev 0 0' | sudo tee -a /etc/fstab
+sudo umount /mnt/share
+sudo systemctl daemon-reload
+sudo systemctl restart remote-fs.target
+ls /mnt/share
+
+The classic tool autofs (instead of the fstab line):
+sudo apt install autofs
+echo '/- /etc/auto.mount' | sudo tee -a /etc/auto.master
+echo '/mnt/share -fstype=nfs,rw ubu01:/srv/share' | sudo tee /etc/auto.mount
+sudo systemctl restart autofs
+
+Finer rights over NFS 4 (UBU02):
+sudo apt install nfs4-acl-tools
+nfs4_getfacl /mnt/share/test.txt
+nfs4_setfacl -e /mnt/share/test.txt
+
+=== STEP 3  DISK (UBU01) ===
+sudo apt install targetcli-fb
+sudo mkdir -p /srv/iscsi
+T=iqn.2026-12.local.homelabit:ubu01
+I=iqn.2026-12.local.homelabit:ubu02
+sudo targetcli /backstores/fileio create disk01 /srv/iscsi/disk01.img 5G
+sudo targetcli /iscsi create $T
+sudo targetcli /iscsi/$T/tpg1/luns create /backstores/fileio/disk01
+sudo targetcli /iscsi/$T/tpg1/acls create $I
+Your own user and password (12 to 16 characters):
+sudo targetcli /iscsi/$T/tpg1/acls/$I set auth userid=labdisk password=CHANGE-ME-1234
+sudo targetcli /iscsi/$T/tpg1 set attribute authentication=1
+sudo targetcli saveconfig
+sudo targetcli ls
+sudo systemctl enable rtslib-fb-targetctl
+sudo ufw allow from 192.168.10.161 to any port 3260
+
+=== STEP 4  CONNECT (UBU02) ===
+sudo apt install open-iscsi
+echo 'InitiatorName=iqn.2026-12.local.homelabit:ubu02' | sudo tee /etc/iscsi/initiatorname.iscsi
+/etc/iscsi/iscsid.conf, change these three lines:
+node.session.auth.authmethod = CHAP
+node.session.auth.username = labdisk
+node.session.auth.password = CHANGE-ME-1234
+sudo systemctl restart iscsid open-iscsi
+
+IP=192.168.10.160
+AUTO="-n node.startup -v automatic"
+sudo iscsiadm -m discovery -t st -p $IP
+sudo iscsiadm -m node --login
+lsblk
+sudo iscsiadm -m node -o update $AUTO
+
+Format it ONE time. Change sdX to the letter that lsblk shows (5G):
+sudo mkfs.ext4 /dev/sdX
+sudo mkdir -p /mnt/disk
+sudo blkid /dev/sdX
+/etc/fstab:
+UUID=PUT-YOUR-UUID-HERE /mnt/disk ext4 _netdev,nofail 0 2
+sudo systemctl daemon-reload && sudo mount -a
+
+Let it go:
+sudo umount /mnt/disk
+sudo iscsiadm -m node --logoutall=all
+
+The other target program, tgt (only to learn, never together with targetcli):
+sudo apt install tgt
+sudo truncate -s 5G /srv/iscsi/disk02.img
+/etc/tgt/conf.d/target01.conf
+<target iqn.2026-12.local.homelabit:tgt01>
+  backing-store /srv/iscsi/disk02.img
+  initiator-name iqn.2026-12.local.homelabit:ubu02
+  incominguser labdisk CHANGE-ME-1234
+</target>
+sudo systemctl restart tgt
+sudo tgtadm --mode target --op show
